@@ -23,6 +23,14 @@ public final class PastedMessages {
 
     private PastedMessages() {}
 
+    public static String intakeBody(String input) {
+        String text = input.strip();
+        String instruction = "\n自动处理";
+        if (text.endsWith(instruction)) return text.substring(0, text.length() - instruction.length()).strip();
+        String first = text.split("\\R", 2)[0];
+        return text.contains("\n") && (BANNER.matcher(normalize(first)).matches() || header(first, true) != null) ? text : null;
+    }
+
     @FunctionalInterface
     public interface OriginalLookup {
         boolean imported(Intake.Source source, String origin, String body, long time);

@@ -47,6 +47,7 @@ final class ChatHistory {
     private static final long MODEL_RETRY = TimeUnit.HOURS.toMillis(1);
 
     record Query(String term, boolean homework) {}
+    private static final List<Query> COURSE_DELIVERABLE_TERMS = List.of(new Query("论文", true), new Query("实验报告", true));
 
     record Plan(String scope, List<Query> baseTerms, boolean usedModel, long retryModelAfter, Set<String> learnedShapes) {
         Plan {
@@ -332,6 +333,9 @@ final class ChatHistory {
     }
 
     private static Plan plan(DesktopModel model, Channel channel, Rule rule, String course, CourseRoster roster, Plan cached, long now) throws InterruptedException {
+        if (cached != null && rule.kinds().contains(Kind.HOMEWORK) && !cached.baseTerms().containsAll(COURSE_DELIVERABLE_TERMS)) {
+            cached = null;
+        }
         if (cached != null && cached.matches(rule, course, roster) && cached.usedModel()) return cached;
         var suggestions = new DesktopModel.SearchTerms(List.of(), List.of());
         boolean configured = false;
@@ -361,7 +365,10 @@ final class ChatHistory {
         if (queries.isEmpty()) queries.add(new Query("群公告", false));
 
         var required = new LinkedHashSet<>(queries);
-        if (homework) required.add(new Query("补交", true));
+        if (homework) {
+            required.addAll(COURSE_DELIVERABLE_TERMS);
+            required.add(new Query("补交", true));
+        }
         if (rule.kinds().contains(Kind.EVENT)) {
             required.add(new Query("取消", false));
             required.add(new Query("改期", false));
@@ -400,6 +407,11 @@ final class ChatHistory {
 
     static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, CourseRoster roster, ZoneId zone, Saved saved,
                      HomeworkPatterns.Rules learned, boolean automatic, boolean exactGroupNames) throws Exception {
+        return sync(model, channel, rule, course, roster, zone, saved, learned, automatic, exactGroupNames, false);
+    }
+
+    static Scan sync(DesktopModel model, Channel channel, Rule rule, String course, CourseRoster roster, ZoneId zone, Saved saved,
+                     HomeworkPatterns.Rules learned, boolean automatic, boolean exactGroupNames, boolean fullHomeworkHistory) throws Exception {
         Plan plan = plan(model, channel, rule, course, roster, saved.plan(), System.currentTimeMillis()).withLearning(rule, learned);
         var terms = plan.terms();
         LocalDate today = LocalDate.now(zone);
@@ -410,7 +422,7 @@ final class ChatHistory {
         boolean foregroundOnly = sameScope && saved.foregroundOnly();
         boolean retainsCoverage = samePlan && !saved.newHomeworkShapes(rule, learned);
         LocalDate covered = retainsCoverage ? saved.coveredThrough() : null;
-        String searchSince = homework ? homeworkStart(today, covered).toString() : "all";
+        String searchSince = homework ? homeworkStart(today, fullHomeworkHistory ? null : covered).toString() : "all";
         Pass pass = retainsCoverage && saved.plan().terms().equals(terms) ? saved.pass() : null;
         if (automatic && (pass == null || pass.through().isAfter(today) || pass.through().isBefore(today.minusDays(2)))) {
             pass = new Pass(today, searchSince, 0, java.util.Collections.nCopies(terms.size(), FIRST_DEPTH));

@@ -8,6 +8,15 @@ public final class VisualMetrics {
 
     public static final int BUTTON_RADIUS = 10;
     public static final int CARD_RADIUS = 14;
+    public static final int DEADLINE_CARD_RADIUS = 11;
+
+    public static float timelineDateScale(int marker, int today, int scroll, int viewport) {
+        if (viewport <= 0) return 1f;
+        if (marker < today) return (float) (1.06 - .21 * Math.min(1, (today - marker) / (double) viewport));
+        int anchor = Math.min(viewport - 1, Math.max(0, today - scroll));
+        double across = Math.min(1, Math.max(0, (marker - scroll - anchor) / (double) (viewport - anchor)));
+        return (float) (1.06 - .17 * across);
+    }
     public static final int COMPOSER_RADIUS = 18;
 
     public static final int CAPTION_SIZE = 12;

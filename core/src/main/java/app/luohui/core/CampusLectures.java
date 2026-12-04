@@ -1,0 +1,82 @@
+package app.luohui.core;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.List;
+
+/** Compares the two calendars locally. An unreadable class interval cannot establish availability. */
+public final class CampusLectures {
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm");
+    private static final int MAX_INPUT = 2 * 1024 * 1024;
+
+    public record Result(List<PastedMessages.Message> free, int overlaps, int unverified) {
+        public Result { free = List.copyOf(free); }
+
+        public PastedMessages.Prepared toImport() {
+            return new PastedMessages.Prepared(Intake.Source.IMPORT, "国科大 · 科沿三", Intake.Kind.SCHEDULE,
+                    true, free, 0, 0);
+        }
+
+        public String summary() {
+            return "按所提供的课表核对\n可汇入 " + free.size() + " 场 · 撞课 " + overlaps + " 场 · 待核对 " + unverified + " 场";
+        }
+    }
+
+    private record Interval(long start, long end) {
+        boolean overlaps(Interval other) { return start < other.end && other.start < end; }
+    }
+
+    private CampusLectures() {}
+
+    public static Result compare(String classes, String lectures, long now, ZoneId zone) throws IOException {
+        var timetable = read(classes, URI.create(IntakeExamples.CAMPUS_PORTAL), now, zone);
+        var listings = read(lectures, URI.create(IntakeExamples.CAMPUS_CALENDAR), now, zone);
+        var occupied = new ArrayList<Interval>();
+        boolean verifiedClasses = timetable.coverage().canCheckAbsences() && timetable.coverage().incompleteSeries().isEmpty();
+        for (var entry : timetable.entries()) {
+            if (entry.feed().article().noticeStatus().sourceClosed()) continue;
+            var interval = interval(entry, zone);
+            if (interval == null) verifiedClasses = false;
+            else occupied.add(interval);
+        }
+        var free = new ArrayList<PastedMessages.Message>();
+        int overlaps = 0;
+        int unverified = 0;
+        for (var lecture : listings.entries()) {
+            var article = lecture.feed().article();
+            var candidate = article.candidate();
+            if (article.noticeStatus().sourceClosed() || candidate.due() != null && candidate.due() < now) continue;
+            var interval = interval(lecture, zone);
+            if (interval == null || !verifiedClasses || occupied.isEmpty()) unverified++;
+            else if (occupied.stream().anyMatch(interval::overlaps)) overlaps++;
+            else free.add(new PastedMessages.Message(lecture.body(), lecture.time(), candidate));
+        }
+        return new Result(free, overlaps, unverified);
+    }
+
+    private static CalendarFeed.Parsed read(String input, URI identity, long now, ZoneId zone) throws IOException {
+        byte[] bytes = input.strip().getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_INPUT || !CalendarFeed.looksLike(bytes)) {
+            throw new IllegalArgumentException("请粘贴完整的 iCalendar 日历文件内容，每份不超过 2 MB。");
+        }
+        return CalendarFeed.parse(bytes, identity, identity, now, zone, true);
+    }
+
+    private static Interval interval(FeedReader.Entry entry, ZoneId zone) {
+        var article = entry.feed().article();
+        Long start = article.candidate().due();
+        if (start == null || article.calendar().day() != null) return null;
+        String[] lines = entry.body().split("\\R", 4);
+        if (lines.length < 3 || !lines[1].startsWith("开始 ") || !lines[2].startsWith("结束 ")) return null;
+        try {
+            long end = LocalDateTime.parse(lines[2].substring(3), CLOCK).atZone(zone).toInstant().toEpochMilli();
+            return end > start ? new Interval(start, end) : null;
+        } catch (DateTimeParseException invalid) { return null; }
+    }
+}

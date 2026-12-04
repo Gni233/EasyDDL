@@ -87,19 +87,36 @@ final class SourceStatisticsWindow {
     }
 
     record DeadlineReview(int count, Runnable open) {}
+    record Action(String label, boolean enabled, Runnable run) {
+        Action(String label, Runnable run) { this(label, true, run); }
+    }
 
     record Source(SourceStatistics.Connection connection, String name, String marker, String kind, Health health, String status,
                   long next, String coverage, String scope, List<SourceStatistics.Day> recent, String action, Runnable inspect,
-                  DeadlineReview deadlines) {
-        Source { recent = List.copyOf(recent); }
+                  DeadlineReview deadlines, List<Action> actions) {
+        Source { recent = List.copyOf(recent); actions = List.copyOf(actions); }
 
         Source withRecent(List<SourceStatistics.Day> days) {
-            return new Source(connection, name, marker, kind, health, status, next, coverage, scope, days, action, inspect, deadlines);
+            return new Source(connection, name, marker, kind, health, status, next, coverage, scope, days, action, inspect, deadlines, actions);
         }
 
         Source withDeadlineReview(int count, Runnable open) {
             return count == 0 ? this : new Source(connection, name, marker, kind, health, status, next, coverage,
-                    scope, recent, action, inspect, new DeadlineReview(count, open));
+                    scope, recent, action, inspect, new DeadlineReview(count, open), actions);
+        }
+
+        Source withActions(List<Action> controls) {
+            return new Source(connection, name, marker, kind, health, status, next, coverage, scope, recent,
+                    action, inspect, deadlines, controls);
+        }
+
+        private boolean sameActions(Source other) {
+            if (actions.size() != other.actions.size()) return false;
+            for (int i = 0; i < actions.size(); i++) {
+                if (!actions.get(i).label.equals(other.actions.get(i).label)
+                        || actions.get(i).enabled != other.actions.get(i).enabled) return false;
+            }
+            return true;
         }
 
         boolean samePresentation(Source other) {
@@ -107,6 +124,7 @@ final class SourceStatisticsWindow {
                     && kind.equals(other.kind) && health == other.health && status.equals(other.status) && next == other.next
                     && coverage.equals(other.coverage) && scope.equals(other.scope) && recent.equals(other.recent)
                     && Objects.equals(action, other.action) && (inspect == null) == (other.inspect == null)
+                    && sameActions(other)
                     && (deadlines == null ? other.deadlines == null : other.deadlines != null && deadlines.count == other.deadlines.count);
         }
 
@@ -149,7 +167,7 @@ final class SourceStatisticsWindow {
     private boolean applying;
 
     SourceStatisticsWindow(ZoneId zone, java.util.function.Supplier<View> snapshot, Runnable connect,
-                           Runnable showUpdates, Runnable checkAll) {
+                           Runnable showUpdates, Runnable checkAll, JComponent recovery) {
         this.zone = zone;
         this.connect = connect;
         this.snapshot = snapshot;
@@ -171,7 +189,10 @@ final class SourceStatisticsWindow {
         totals.setBorder(BorderFactory.createEmptyBorder(SPACING_MEDIUM, SPACING_SMALL, SPACING_MEDIUM, SPACING_SMALL));
         header.add(totals, BorderLayout.CENTER);
         checkResult.setVisible(false);
-        header.add(checkResult, BorderLayout.SOUTH);
+        var feedback = column(PAPER);
+        add(feedback, recovery, 0);
+        add(feedback, checkResult, 0);
+        header.add(feedback, BorderLayout.SOUTH);
         page.add(header, BorderLayout.NORTH);
 
         sources.setBackground(SURFACE);
@@ -400,6 +421,20 @@ final class SourceStatisticsWindow {
                     if (active != null && active.inspect != null) open(active.inspect);
                 }));
                 add(details, action, 10);
+            }
+            if (!source.actions.isEmpty()) {
+                var controls = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+                for (var action : source.actions) {
+                    var control = button(action.label, false, event -> {
+                        var active = current.get(source.connection.key());
+                        if (active == null) return;
+                        active.actions.stream().filter(candidate -> candidate.enabled && candidate.label.equals(action.label))
+                                .findFirst().ifPresent(candidate -> open(candidate.run));
+                    });
+                    control.setEnabled(action.enabled);
+                    controls.add(control);
+                }
+                add(details, controls, SPACING_SMALL);
             }
             section("实际覆盖", source.coverage);
             if (source.deadlines != null) {

@@ -32,6 +32,20 @@ public final class ChatHistoryIdentityCases {
         var inbox = new DesktopInbox(file, ZONE);
         var chat = InstructionPlan.local("汇入微信群「" + GROUP + "」的作业", inbox.ruleSnapshot());
         require(inbox.applyPlan(chat, chat.prepare()), "apply the confirmed chat rule");
+        var rule = inbox.rule().chatRoutes(Intake.Source.WECHAT).getFirst();
+        var search = ChatHistory.buildPlan(rule, "", new DesktopModel.SearchTerms(List.of(), List.of()), false, 0);
+        require(search.terms().containsAll(List.of(new ChatHistory.Query("论文", true), new ChatHistory.Query("实验报告", true))),
+                "manual homework backfill includes common deliverables without a model");
+        String paper = "马克思主义基本原理\n课程论文要求如下。请于11月28日前提交。";
+        long assigned = LocalDateTime.of(2026, 10, 17, 14, 0).atZone(ZONE).toInstant().toEpochMilli();
+        var match = app.luohui.core.IntakeProbe.history(rule, Intake.Source.WECHAT, GROUP, paper, assigned, ZONE,
+                ChatHistory.homeworkStart(today, null), HomeworkPatterns.Rules.empty());
+        var deadline = app.luohui.core.HomeworkDates.noticeDeadline(paper, assigned, ZONE);
+        require(match.included() && match.candidate().kind() == Intake.Kind.HOMEWORK && deadline != null
+                        && deadline.day().equals(LocalDate.of(2026, 11, 28)),
+                "a course paper without the literal homework keyword is recognized and gets its date-only deadline");
+        require(Intake.parse(Intake.Source.WECHAT, GROUP, "转发：学术会议论文投稿截止。", assigned, ZONE, null) == null,
+                "a general call for papers is not homework");
         var course = InstructionPlan.local("也汇入国科大在线作业", inbox.ruleSnapshot());
         require(inbox.applyPlan(course, course.prepare()), "add the formal course");
 

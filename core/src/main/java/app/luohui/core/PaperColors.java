@@ -32,5 +32,11 @@ public final class PaperColors {
             0xfff2c75c, 0xff79d6a2, 0xff81cddc, 0xffd0adee, 0xff392523, 0xffffaaa4,
             0xffff6b62, 0xffffda24, 0, 0xff3ee298, 0xff70a5fe);
 
+    public static final Palette LIME = new Palette(
+            0xfff7f8ef, 0xfffffffa, 0xffeff2de, 0xffe8edcf, 0xffe3e9c7, 0xffd6ddb5, 0xff778151, 0xff9a9f8e,
+            0xff5e6254, 0xff242c16, 0xff424b2d, 0xff5a633f, 0xff3e5523, 0xff213e0c, 0xfffcfff5,
+            LIGHT.ochre(), LIGHT.green(), LIGHT.teal(), LIGHT.mauve(), LIGHT.urgentSurface(), LIGHT.urgentText(),
+            LIGHT.urgentMark(), LIGHT.futureMark(), LIGHT.futureOutline(), LIGHT.completedMark(), LIGHT.undatedMark());
+
     private PaperColors() {}
 }

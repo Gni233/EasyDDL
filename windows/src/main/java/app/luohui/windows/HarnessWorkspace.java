@@ -27,6 +27,10 @@ import java.util.Locale;
 final class HarnessWorkspace implements Workspace {
     private static final int DEFAULT_LIMIT = 20;
     private static final int MAX_LIMIT = 50;
+    private static final java.util.regex.Pattern MESSAGE_DAY = java.util.regex.Pattern.compile(
+            "(?:\\d{4}[年./-])?\\d{1,2}\\s*[月./-]\\s*\\d{1,2}(?:[日号]|(?!\\d))");
+    private static final java.util.regex.Pattern DECLINED_CHECK = java.util.regex.Pattern.compile(
+            "(?:不要|别|不必|无需|先不|暂停)[^。！？]{0,8}(?:补查|补收|重查|重新检查|检查聊天历史)");
 
     private final String instruction;
     private final DesktopInbox inbox;
@@ -133,7 +137,7 @@ final class HarnessWorkspace implements Workspace {
         var parameters = objectSchema(new JSONObject()
                 .put("source", string("国科大在线、微信、QQ 或 all（默认 all）"))
                 .put("group", string("指定群名，可省略")));
-        return tool("intake_coverage", "读取国科大在线的课程覆盖，以及 QQ、微信各群聊范围最近一次补查的覆盖状态。", parameters, Tool.Mode.READ, arguments -> {
+        return tool("intake_coverage", "读取课程和群聊覆盖，查看已观察到且与本学期课名匹配的群聊。没有匹配只表示目前缺少线索。", parameters, Tool.Mode.READ, arguments -> {
             String requested = arguments.optString("source", "all").strip();
             var group = ChatGroups.key(arguments.optString("group", ""));
             boolean all = requested.equalsIgnoreCase("all");
@@ -141,24 +145,44 @@ final class HarnessWorkspace implements Workspace {
             var sources = all ? List.of(Intake.Source.WECHAT, Intake.Source.QQ)
                     : campus ? List.<Intake.Source>of() : List.of(chatSource(requested));
             var result = new JSONArray();
+            var courseRoster = CourseRoster.read(inbox.directory(), System.currentTimeMillis());
+            var start = ChatHistory.homeworkStart(LocalDate.now(zone), null);
+            long cutoff = start.atStartOfDay(zone).toInstant().toEpochMilli();
             if ((all && group.isEmpty()) || campus) result.put(campusCoverage());
             for (var source : sources) {
                 var routes = inbox.rule().chatRoutes(source);
                 var coverage = new JSONArray();
+                var observedGroups = new java.util.LinkedHashSet<String>();
                 for (var route : routes) {
                     if (!group.isEmpty() && !containsGroup(route, source, group)) continue;
                     var base = inbox.rule().forSource(source);
                     var path = ChatHistory.coverageFile(ChatHistory.historyFile(inbox.directory(), source), route, base);
                     var saved = ChatHistory.read(path);
-                    var roster = route.currentQqCourses() ? CourseRoster.read(inbox.directory(), System.currentTimeMillis()) : null;
+                    var roster = route.currentQqCourses() ? courseRoster : null;
                     boolean current = saved.plan() != null && saved.plan().matches(route, configuredCourse(route, source), roster);
+                    observedGroups.addAll(route.groups(source));
+                    if (current) observedGroups.addAll(saved.bindings().values());
                     coverage.put(new JSONObject().put("state", current ? saved.state() : "")
                             .put("checkedAt", current && saved.checkedAt() > 0 ? when(saved.checkedAt()) : JSONObject.NULL)
                             .put("coveredThrough", current && saved.coveredThrough() != null ? saved.coveredThrough().toString() : JSONObject.NULL)
                             .put("partial", !current || saved.lastPartial()).put("checkedGroups", current ? saved.checkedGroups() : 0)
                             .put("pendingGroups", current ? saved.ambiguous().size() + saved.missing().size() : 0));
                 }
-                result.put(new JSONObject().put("source", source.name()).put("configured", !routes.isEmpty()).put("scopes", coverage));
+                var matches = new JSONArray();
+                if (courseRoster != null) {
+                    var channel = DesktopInbox.Channel.valueOf(source.name());
+                    inbox.items().stream().flatMap(item -> item.evidence().stream())
+                            .filter(evidence -> evidence.channel() == channel && evidence.time() >= cutoff && !evidence.approximate())
+                            .map(DesktopInbox.Evidence::origin).filter(name -> !name.isBlank()).forEach(observedGroups::add);
+                    for (String name : observedGroups) {
+                        String matched = courseRoster.courseForGroup(name);
+                        if (matched != null) matches.put(new JSONObject().put("group", name).put("course", matched));
+                        if (matches.length() >= 15) break;
+                    }
+                }
+                result.put(new JSONObject().put("source", source.name()).put("configured", !routes.isEmpty()).put("scopes", coverage)
+                        .put("observedCourseGroupCandidates", matches)
+                        .put("homeworkHistoryStart", start.toString()));
             }
             return Tool.Outcome.read(new JSONObject().put("sources", result));
         });
@@ -186,9 +210,9 @@ final class HarnessWorkspace implements Workspace {
         var parameters = objectSchema(new JSONObject()
                 .put("source", string("QQ 或微信，必须由用户指定"))
                 .put("group", string("用户指定的群名，可省略")));
-        return tool("propose_chat_check", "为用户明确要求的群聊补收打开本机确认。", parameters, Tool.Mode.PROPOSE, arguments -> {
+        return tool("propose_chat_check", "用户明确要求补收，或指明群聊来源和具体日期来找漏收通知时，提出需要用户确认的历史补查。", parameters, Tool.Mode.PROPOSE, arguments -> {
             var source = chatSource(arguments.optString("source", ""));
-            if (!requestsChatCheck(source, instruction)) throw new IllegalArgumentException("只有明确要求补查指定来源时才可提出补收。");
+            if (!requestsChatCheck(source, instruction)) throw new IllegalArgumentException("请根据用户指定的来源和漏收线索提出补查。");
             var group = ChatGroups.key(arguments.optString("group", ""));
             var options = inbox.rule().chatRoutes(source);
             if (!group.isEmpty()) {
@@ -203,9 +227,23 @@ final class HarnessWorkspace implements Workspace {
     }
 
     static boolean requestsChatCheck(Intake.Source source, String text) {
-        boolean sourceMentioned = source == Intake.Source.QQ ? text.contains("qq") : text.contains("微信");
-        return sourceMentioned && !text.matches("(?s).*(?:不要|别|不必|无需|先不|暂停).*")
-                && text.matches("(?s).*(?:补查|补收|重新检查|重查|检查聊天历史).*");
+        text = Intake.normalize(text);
+        return !DECLINED_CHECK.matcher(text).find()
+                && (source == missingDatedChatNotice(text) || mentions(source, text)
+                && text.matches("(?s).*(?:补查|补收|重新检查|重查|检查聊天历史).*"));
+    }
+
+    static Intake.Source missingDatedChatNotice(String text) {
+        text = Intake.normalize(text);
+        if (DECLINED_CHECK.matcher(text).find() || !MESSAGE_DAY.matcher(text).find()
+                || !text.matches("(?s).*(?:没汇入|漏收|漏了|找不到|没找到|帮我找|查找|汇入|补查|补收).*")) return null;
+        boolean qq = mentions(Intake.Source.QQ, text);
+        boolean wechat = mentions(Intake.Source.WECHAT, text);
+        return qq == wechat ? null : qq ? Intake.Source.QQ : Intake.Source.WECHAT;
+    }
+
+    private static boolean mentions(Intake.Source source, String text) {
+        return source == Intake.Source.QQ && text.contains("qq") || source == Intake.Source.WECHAT && text.contains("微信");
     }
 
     private static boolean containsGroup(Intake.Rule route, Intake.Source source, String key) {

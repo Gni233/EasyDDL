@@ -22,6 +22,11 @@ public final class VisualPaletteCases {
             require(contrast(palette.onAccent(), palette.accent()) >= 4.5, "Primary action text needs contrast");
             require(contrast(palette.urgentText(), palette.urgentSurface()) >= 4.5, "An urgent deadline must remain readable");
         }
+        require(contrast(PaperColors.LIME.muted(), PaperColors.LIME.selected()) >= 4.5, "lime captions stay readable");
+        require(VisualMetrics.timelineDateScale(35, 180, 0, 800) < VisualMetrics.timelineDateScale(125, 180, 0, 800)
+                        && VisualMetrics.timelineDateScale(125, 180, 0, 800) < VisualMetrics.timelineDateScale(180, 180, 0, 800)
+                        && VisualMetrics.timelineDateScale(180, 180, 0, 800) > VisualMetrics.timelineDateScale(610, 180, 0, 800),
+                "date labels grow towards today from either side");
         System.out.println("PASS neutral surfaces, deadline markers, action labels and focus contrast in both themes");
     }
 

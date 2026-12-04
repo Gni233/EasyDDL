@@ -19,7 +19,7 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 enum DesktopAppearance {
-    SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色");
+    SYSTEM("跟随系统"), LIGHT("浅色"), DARK("深色"), LIME("黄绿色系");
 
     private static final String FILE = "appearance.preference";
     private static final AWTEventListener WINDOW_FRAME = event -> {
@@ -56,6 +56,7 @@ enum DesktopAppearance {
     }
 
     PaperColors.Palette palette() {
+        if (this == LIME) return PaperColors.LIME;
         boolean dark = this == DARK || this == SYSTEM && systemUsesDarkApps();
         return dark ? PaperColors.DARK : PaperColors.LIGHT;
     }

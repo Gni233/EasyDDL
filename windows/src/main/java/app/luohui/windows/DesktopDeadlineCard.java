@@ -48,7 +48,7 @@ import java.util.function.Supplier;
 final class DesktopDeadlineCard {
     static final String TITLE = "最近DDL";
     private static final int WIDTH = 314;
-    private static final int CORNER_RADIUS = 14;
+    private static final int CORNER_RADIUS = 10;
     private static final String FILE = "desktop-deadlines.properties";
 
     private final JFrame agenda;
@@ -161,7 +161,8 @@ final class DesktopDeadlineCard {
         for (var row : rows.getComponents()) trackHover(row);
         shown = current;
         window.setSize(WIDTH, current.isEmpty() ? 108 : 48 + 38 * current.size());
-        if (window.getGraphicsConfiguration().getDevice().isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)) {
+        if (window.getBackground().getAlpha() == 255 && window.getGraphicsConfiguration().getDevice()
+                .isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)) {
             int arc = CORNER_RADIUS * 2;
             window.setShape(new RoundRectangle2D.Double(0, 0, window.getWidth(), window.getHeight(), arc, arc));
         }
@@ -176,6 +177,9 @@ final class DesktopDeadlineCard {
         card.setName("desktop-deadline-card");
         card.setUndecorated(true);
         card.setType(Window.Type.UTILITY);
+        boolean alpha = card.getGraphicsConfiguration().getDevice()
+                .isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT);
+        if (alpha) card.setBackground(new java.awt.Color(0, 0, 0, 0));
         card.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         card.setAutoRequestFocus(false);
         card.addWindowListener(new WindowAdapter() {
@@ -184,9 +188,10 @@ final class DesktopDeadlineCard {
         var surface = new JPanel(new BorderLayout(0, 4)) {
             @Override protected void paintComponent(Graphics canvas) {
                 Theme.paintRounded(canvas, 0, 0, getWidth(), getHeight(),
-                        card.getShape() == null ? 0 : CORNER_RADIUS, Theme.SURFACE, Theme.EDGE);
+                        alpha || card.getShape() != null ? CORNER_RADIUS : 0, Theme.SURFACE, Theme.EDGE);
             }
         };
+        surface.setOpaque(!alpha);
         surface.setBorder(BorderFactory.createEmptyBorder(10, 11, 8, 11));
 
         var header = new JPanel(new BorderLayout());
@@ -222,11 +227,19 @@ final class DesktopDeadlineCard {
         surface.add(rows, BorderLayout.CENTER);
 
         // The one-pixel native peer lets the existing JAWT bridge identify only this card's HWND.
-        nativeAnchor = new Canvas();
+        nativeAnchor = new Canvas() {
+            @Override public void paint(Graphics canvas) {
+                canvas.setColor(Theme.SURFACE);
+                canvas.fillRect(0, 0, getWidth(), getHeight());
+            }
+        };
         nativeAnchor.setBackground(Theme.SURFACE);
         nativeAnchor.setFocusable(false);
         nativeAnchor.setPreferredSize(new Dimension(1, 1));
-        surface.add(nativeAnchor, BorderLayout.SOUTH);
+        var anchorSlot = new JPanel(new BorderLayout());
+        anchorSlot.setOpaque(false);
+        anchorSlot.add(nativeAnchor, BorderLayout.WEST);
+        surface.add(anchorSlot, BorderLayout.SOUTH);
         card.setContentPane(surface);
         trackHover(surface);
         shown = null;

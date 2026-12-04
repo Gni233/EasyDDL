@@ -190,6 +190,7 @@ public final class MainActivity extends Activity {
     private Paper.DeadlineCard detailDeadlineCard;
     private FrameLayout dateStrip;
     private TimelineScrollView dateScroll;
+    private final List<View> dateMarkers = new ArrayList<>();
     private View dateTail;
     private Timeline.Layout dateLayout;
     private int todayCellLeft = -1;
@@ -869,6 +870,7 @@ public final class MainActivity extends Activity {
         restoreScroll = -1;
         pendingAxisPosition = null;
         dateScroll = null;
+        dateMarkers.clear();
         todayCellLeft = -1;
         InboxStore.Entry entry = openedEntry();
         boolean reading = entry != null && !settingsOpen;
@@ -951,7 +953,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout contents = ui.column();
         int side = ui.dp(reading ? 24 : 16);
-        contents.setPadding(side, ui.dp(reading ? 22 : intakeVisible ? 12 : 8), side, ui.dp(28));
+        contents.setPadding(side, ui.dp(reading ? 22 : intakeVisible ? 12 : 8), side, ui.dp(reading ? 8 : 28));
         var detailActions = reading && (assignmentPane == null || assignmentInformation) ? detail(contents, entry) : null;
         scroll = new ScrollView(this) {
             @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -1083,7 +1085,7 @@ public final class MainActivity extends Activity {
                 new SourceHealthScreen.Actions(this::checkAllSources, () -> {
                     if (store.updateCount() == 0) toast("暂无更新");
                     else showUpdates();
-                }, this::openSettingsPage, this::recoverSource, this::showCourseDeadlineReview));
+                }, this::openSettingsPage, this::recoverSource, this::showCourseDeadlineReview, this::openCourseCoverage));
     }
 
     private void showCourseDeadlineReview(Provider provider) {
@@ -1305,10 +1307,15 @@ public final class MainActivity extends Activity {
                     if (pendingAxisPosition != null) pendingAxisPosition.run();
                 });
         dateScroll.setHorizontalScrollBarEnabled(false);
+        dateScroll.setHorizontalFadingEdgeEnabled(true);
+        dateScroll.setFadingEdgeLength(ui.dp(18));
         dateScroll.setContentDescription("横向日期时间轴");
         dateScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
             if (dateScroll != view || pendingAxisPosition != null) return;
             axisScroll = x;
+            for (var marker : dateMarkers) {
+                if (marker.getParent() instanceof View cell && cell.getRight() > x && cell.getLeft() < x + view.getWidth()) marker.invalidate();
+            }
         });
         dateStrip = new FrameLayout(this);
         dateScroll.addView(dateStrip, new HorizontalScrollView.LayoutParams(-2, 0));
@@ -1616,9 +1623,9 @@ public final class MainActivity extends Activity {
             var item = visible.get(i);
             var point = point(item);
             if (i == firstWaitingDate) {
-                if (i > 0) ui.line(timeline, 5);
+                if (i > 0) ui.line(timeline, 5, SPACING_SMALL);
                 ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, CAPTION_SIZE, ui.colors.muted(), true), SPACING_MEDIUM);
-            } else if (i > 0) ui.line(timeline, 0);
+            } else if (i > 0) ui.line(timeline, 0, SPACING_SMALL);
             ui.add(timeline, inboxItem(item, point, today), 0);
         }
         if (shown < filtered.size()) {
@@ -1757,6 +1764,7 @@ public final class MainActivity extends Activity {
         var previousLayout = dateLayout;
         previousDays = days;
         dateStrip.removeAllViews();
+        dateMarkers.clear();
         dateTail = null;
         dateLayout = null;
         todayCellLeft = -1;
@@ -2006,9 +2014,22 @@ public final class MainActivity extends Activity {
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setTextSize(axisDateTextSize());
                 paint.setColor(current || selected ? ui.colors.ink() : ui.colors.muted());
-                canvas.drawText(date, x + ui.dp(6), ui.dp(18), paint);
+                var cell = (View) getParent();
+                float start = x + ui.dp(6);
+                if (dateScroll == null || cell == null) return;
+                float spatial = timelineDateScale(cell.getLeft() + (int) x, todayCellLeft + (int) x,
+                        dateScroll.getScrollX(), dateScroll.getWidth());
+                float scale = Math.min(spatial, (getWidth() - start - ui.dp(2)) / Math.max(1, paint.measureText(date)));
+                if (scale > 0) {
+                    canvas.save();
+                    canvas.translate(start, ui.dp(18));
+                    canvas.scale(scale, scale);
+                    canvas.drawText(date, 0, 0, paint);
+                    canvas.restore();
+                }
             }
         };
+        dateMarkers.add(marker);
         marker.setContentDescription(date + (day.count() > 0 ? "，" + day.count() + " 项" : ""));
         marker.setFocusable(day.count() > 0 || !completed.isEmpty());
         marker.setEnabled(day.count() > 0 || !completed.isEmpty());
@@ -2509,6 +2530,11 @@ public final class MainActivity extends Activity {
         var modelsSection = ui.column();
         ui.add(body, ui.actionRow(settingsJump("通知", sourceSection), settingsJump("规则", rulesSection),
                 settingsJump("设备", devicesSection), settingsJump("模型", modelsSection)), 0);
+        boolean lime = ui.colors == app.luohui.core.PaperColors.LIME;
+        ui.add(body, ui.actionRow(ui.quietButton(lime ? "外观跟随系统" : "使用黄绿色主题", () -> {
+            changeLimeAppearance(!lime);
+            render(true);
+        })), SPACING_SMALL);
         ui.add(body, sourceSection, SPACING_LARGE);
         ui.add(body, rulesSection, SPACING_LARGE);
         ui.add(body, devicesSection, SPACING_LARGE);
@@ -2545,23 +2571,6 @@ public final class MainActivity extends Activity {
         }
         if (captureButtons.getChildCount() > 0) ui.add(capture, captureButtons, 8);
         addSettingsDisclosure(capture, "通知覆盖详情", notificationDetails);
-        ui.line(capture, SPACING_SMALL);
-        ui.add(capture, settingsHeading("课程平台", BODY_SIZE), SPACING_MEDIUM);
-        for (Provider provider : COURSE_PLATFORMS) {
-            boolean tracks = courses.tracksAssignments(rule, provider);
-            var platform = ui.column();
-            ui.add(platform, settingsHeading(provider.label, SECTION_SIZE), 0);
-            ui.add(platform, ui.text(courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)), CAPTION_SIZE, ui.colors.muted(), false), 3);
-            var open = ui.button(tracks ? courses.openLabel(provider) : IntakeConnections.ADD_COURSE,
-                    false, () -> openCourseCoverage(provider));
-            open.setContentDescription(open.getText() + " · " + provider.label);
-            var actions = ui.actionRow(open);
-            if (!tracks && CourseSync.rosterOnly(rule, provider)) {
-                actions.addView(ui.quietButton("连接课程目录", () -> LinkRouter.connect(this, provider)));
-            }
-            ui.add(platform, actions, 5);
-            ui.add(capture, platform, SPACING_SMALL);
-        }
         ui.line(capture, SPACING_MEDIUM);
         LinearLayout web = ui.column();
         ui.add(web, settingsHeading("网页汇入", BODY_SIZE), 0);
@@ -2946,10 +2955,6 @@ public final class MainActivity extends Activity {
     }
 
     private View intakeExamples() {
-        var examplesText = List.of(
-                new IntakeAction("本周作业", () -> fillIntake("这周还有哪些作业？")),
-                new IntakeAction("汇入状态", () -> fillIntake("看看汇入状态")),
-                new IntakeAction("设置作业提醒", () -> fillIntake("所有作业提前 24 小时提醒")));
         var examples = new LinearLayout(this) {
             @Override protected void onMeasure(int width, int height) {
                 int wanted = 0;
@@ -2971,10 +2976,15 @@ public final class MainActivity extends Activity {
                 super.onMeasure(width, height);
             }
         };
-        for (var example : examplesText) {
+        for (var example : IntakeExamples.COMPOSER) {
             var params = new LinearLayout.LayoutParams(-2, -2);
             params.topMargin = ui.dp(4);
-            examples.addView(ui.button(example.label(), false, example.action()), params);
+            examples.addView(ui.button(example.label(), false, () -> {
+                fillIntake(example.text());
+                if (example.text().startsWith(IntakeExamples.PASTE_PLACEHOLDER) && intakeEditor != null) {
+                    intakeEditor.setSelection(0, IntakeExamples.PASTE_PLACEHOLDER.length());
+                }
+            }), params);
         }
         return examples;
     }
@@ -3131,7 +3141,7 @@ public final class MainActivity extends Activity {
     private void submitIntake(EditText input, boolean remote) {
         if (intakeRequest != null || applyingIntakePreview) return;
         String phrase = input.getText().toString().strip();
-        if (phrase.isEmpty() || phrase.length() > 1000) {
+        if (phrase.isEmpty() || phrase.length() > 1000 && PastedMessages.intakeBody(phrase) == null) {
             input.setError("请输入 1 至 1000 字的汇入要求。");
             return;
         }
@@ -3143,6 +3153,7 @@ public final class MainActivity extends Activity {
         intakeNeedsModel = false;
         intakeActions = List.of();
         intakePreview = null;
+        if (handleIntakeExample(phrase)) return;
         if (openLocalIntakeAction(phrase, null, () -> {
             render(true);
             followIntakeEnd();
@@ -3180,6 +3191,75 @@ public final class MainActivity extends Activity {
         } catch (Exception failure) {
             showIntakeError(failure);
         }
+    }
+
+    private boolean handleIntakeExample(String phrase) {
+        String pasted = PastedMessages.intakeBody(phrase);
+        if (pasted != null) {
+            if (pasted.equals(IntakeExamples.PASTE_PLACEHOLDER)) {
+                intakeReply("把原文粘贴到输入框，再发送就能收录。", List.of());
+                return true;
+            }
+            try {
+                var prepared = PastedMessages.prepare(pasted, Intake.Source.IMPORT, "", null, System.currentTimeMillis(),
+                        ZoneId.systemDefault(), preferences.rule(), preferences.homeworkPatterns(), store::importedOriginal);
+                var results = store.captureImport(prepared);
+                int captured = (int) results.stream().filter(InboxStore.Result::added).count();
+                int skipped = (int) results.stream().filter(result -> result.id() < 0).count();
+                intakeReply(prepared.receipt(captured, results.size() - captured - skipped, skipped),
+                        List.of(new IntakeAction("查看事项", this::openItemsPage)));
+            } catch (IllegalArgumentException invalid) { intakeReply(invalid.getMessage(), List.of()); }
+            catch (android.database.sqlite.SQLiteException unavailable) { intakeReply("这段内容暂时无法保存，可以重试。", List.of()); }
+            return true;
+        }
+        if (IntakeExamples.campusLectureRequest(phrase)) {
+            intakeReply("用本学期课表和科沿三讲座的起止时间核对撞课。准备好两份日历后，可以直接筛选。", List.of(
+                    new IntakeAction("用日历核对", this::compareCampusLectures),
+                    new IntakeAction("打开 SEP 查课表", () -> openLink(IntakeExamples.CAMPUS_PORTAL)),
+                    new IntakeAction("查看国科大讲座日历", () -> openLink(IntakeExamples.CAMPUS_CALENDAR))));
+            return true;
+        }
+        if (IntakeExamples.limeAppearanceRequest(phrase)) {
+            changeLimeAppearance(true);
+            intakeReply("已换成黄绿色主题。", List.of());
+            return true;
+        }
+        return false;
+    }
+
+    private void compareCampusLectures() {
+        var form = dialogContent();
+        var classes = field("本学期课表 · ICS", "", 4);
+        var lectures = field("科沿三讲座 · ICS", "", 4);
+        ui.formField(form, "本学期课表 · ICS", classes, 0);
+        ui.formField(form, "科沿三讲座 · ICS", lectures, SPACING_MEDIUM);
+        var dialog = new AlertDialog.Builder(this).setTitle("核对讲座与课表").setView(scrollDialog(form))
+                .setNegativeButton("取消", null).setPositiveButton("核对", null).show();
+        ui.styleSettingsDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            try {
+                var reviewed = app.luohui.core.CampusLectures.compare(classes.getText().toString(), lectures.getText().toString(),
+                        System.currentTimeMillis(), ZoneId.systemDefault());
+                dialog.dismiss();
+                var actions = reviewed.free().isEmpty() ? List.<IntakeAction>of()
+                        : List.of(new IntakeAction("汇入 " + reviewed.free().size() + " 场讲座", () -> {
+                            try {
+                                var saved = store.captureImport(reviewed.toImport());
+                                long added = saved.stream().filter(InboxStore.Result::added).count();
+                                intakeReply("已新增 " + added + " 场讲座。", List.of(new IntakeAction("查看事项", this::openItemsPage)));
+                            } catch (android.database.sqlite.SQLiteException failure) { intakeReply("讲座暂时无法保存，可以重试。", List.of()); }
+                        }));
+                var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title()).toList();
+                intakeReply(reviewed.summary() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)), actions);
+            } catch (java.io.IOException | IllegalArgumentException invalid) {
+                classes.setError(invalid.getMessage() == null ? "日历内容暂时无法读取。" : invalid.getMessage());
+            }
+        });
+    }
+
+    private void changeLimeAppearance(boolean enabled) {
+        getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("lime", enabled).apply();
+        ui = new Paper(this);
     }
 
     private void showIntakeError(Exception failure) {
@@ -4138,7 +4218,20 @@ public final class MainActivity extends Activity {
                     courses.summary(provider, rule, checkingCourse == provider || CourseSyncJob.checking(provider)));
         }
         if (lines.isEmpty()) lines.add("可以查看这次来源检查的详情。");
-        intakeReply(String.join("\n\n", lines), List.of(new IntakeAction("查看检查详情", () -> showSourceCoverage(query, false))));
+        var actions = new ArrayList<IntakeAction>();
+        if (notificationSourcesConfigured(rule) && (!listenerGranted() || !preferences.capturing() || !NotificationCapture.isConnected())
+                && (query.shows(SourceCoverage.Target.NOTIFICATIONS) || query.shows(SourceCoverage.Target.QQ) || query.shows(SourceCoverage.Target.WECHAT))) {
+            actions.add(new IntakeAction("接入系统通知", this::enableCapture));
+        }
+        for (var provider : COURSE_PLATFORMS) {
+            var target = provider == Provider.UCAS ? SourceCoverage.Target.UCAS : SourceCoverage.Target.CHAOXING;
+            if ((query.shows(target) || query.shows(SourceCoverage.Target.COURSES))
+                    && courses.sourceHealth(provider, rule).active() && !courses.hasSession(provider)) {
+                actions.add(new IntakeAction("登录" + provider.label, () -> LinkRouter.connect(this, provider)));
+            }
+        }
+        actions.add(new IntakeAction("查看检查详情", () -> showSourceCoverage(query, false)));
+        intakeReply(String.join("\n\n", lines), actions);
     }
 
     private void showSourceCoverage(SourceCoverage.Query query, boolean recovering) {
@@ -5548,7 +5641,11 @@ public final class MainActivity extends Activity {
     }
 
     private void openCourseCoverage(Provider provider) {
-        if (courses.tracksAssignments(preferences.rule(), provider)) { LinkRouter.connect(this, provider); return; }
+        var rule = preferences.rule();
+        if (courses.tracksAssignments(rule, provider) || CourseSync.rosterOnly(rule, provider)) {
+            LinkRouter.connect(this, provider);
+            return;
+        }
         addCourseHomework(IntakeConnections.Course.valueOf(provider.name()));
     }
 
@@ -5622,11 +5719,15 @@ public final class MainActivity extends Activity {
         }
         if (awaitsWebAddress) actions.add(new IntakeAction(PendingWebAddress.FILL, () -> editSourceAddress(false)));
         if (plan.needsCalendarAddress()) actions.add(new IntakeAction(InstructionPlan.CALENDAR_ADDRESS, () -> editSourceAddress(true)));
-        if (actions.isEmpty()) return;
+        boolean chatHistory = plan.notifications() && java.util.stream.Stream.of(Intake.Source.QQ, Intake.Source.WECHAT)
+                .anyMatch(source -> rule.chatRoutes(source).stream().anyMatch(route -> route.kinds().contains(Intake.Kind.HOMEWORK)));
+        if (actions.isEmpty() && !chatHistory) return;
         if (intakePage()) {
-            intakeReply("规则已保存。连接这些来源后，我会自动汇入。", actions);
+            intakeReply(chatHistory ? "规则记下了。建议用 Windows 版先补查 QQ 和微信近 4 个月的作业通知，再同步到手机。"
+                    : "规则已保存。连接这些来源后，我会自动汇入。", actions);
             return;
         }
+        if (actions.isEmpty()) return;
         var content = dialogContent();
         var dialog = new AlertDialog.Builder(this).setTitle("接入信息源").setView(content).setNegativeButton("关闭", null).create();
         for (var action : actions) ui.add(content, ui.button(action.label(), false, () -> {

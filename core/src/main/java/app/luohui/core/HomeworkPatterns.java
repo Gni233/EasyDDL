@@ -25,7 +25,8 @@ public final class HomeworkPatterns {
     public static boolean announcement(String body) {
         boolean revision = (body.contains("作业") || body.contains("实验报告"))
                 && HomeworkDates.revisionCue(Intake.normalize(Intake.withoutLinks(body)));
-        return (ANNOUNCEMENT.matcher(body).find() || revision) && (!question(body) || EXPLICIT_ASSIGNMENT.matcher(body).find());
+        return (ANNOUNCEMENT.matcher(body).find() || Intake.courseDeliverable(body) || revision)
+                && (!question(body) || EXPLICIT_ASSIGNMENT.matcher(body).find());
     }
 
     public static Set<String> sections(String value) {
@@ -44,11 +45,11 @@ public final class HomeworkPatterns {
 
     private static final String COUNT = "{n}";
     private static final int LIMIT = 18;
-    private static final Pattern TOKEN = Pattern.compile("\\{n\\}|[0-9一二两三四五六七八九十零〇]{1,5}|课后练习|提交入口|提交时间|已经发布|现已发布|已发布|正式发布|已经布置|已布置|已经提交|已提交|已批改|交齐|交全|任务书|阶段作业|课程设计|课程报告|课程任务|课程练习|随堂测验|小测验|期中|中期|期末|结课|作业|报告|实验|习题|练习|测验|任务|发布|布置|通知|公告|提交|截止|完成|要求|内容|附录|说明|延期|补交|请查收|请完成|第|次|章|周|节|题|份|全|[()]");
-    private static final Pattern SUBJECT = Pattern.compile("作业|练习|习题|实验|测验|报告|任务|课程设计");
+    private static final Pattern TOKEN = Pattern.compile("\\{n\\}|[0-9一二两三四五六七八九十零〇]{1,5}|课后练习|提交入口|提交时间|已经发布|现已发布|已发布|正式发布|已经布置|已布置|已经提交|已提交|已批改|交齐|交全|任务书|阶段作业|课程设计|课程报告|课程任务|课程练习|随堂测验|小测验|期中|中期|期末|结课|作业|论文|报告|实验|习题|练习|测验|任务|发布|布置|通知|公告|提交|截止|完成|要求|内容|附录|说明|延期|补交|请查收|请完成|第|次|章|周|节|题|份|全|[()]");
+    private static final Pattern SUBJECT = Pattern.compile("作业|练习|习题|实验|测验|论文|报告|任务|课程设计");
     private static final Pattern SPECIFIC = Pattern.compile("期中|中期|期末|结课|课程设计|阶段作业");
     private static final List<String> SEARCH_CUES = List.of("课后练习", "课程练习", "实验报告", "随堂测验",
-            "小测验", "课程任务", "任务书", "课程设计", "课程报告", "习题");
+            "小测验", "课程任务", "任务书", "课程设计", "课程报告", "论文", "习题");
 
     private HomeworkPatterns() {}
 

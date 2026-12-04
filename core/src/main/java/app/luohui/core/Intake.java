@@ -626,6 +626,9 @@ public final class Intake {
             + "\\s*(?:[:：]\\s*|[\\r\\n]+\\s*|[ \\t]+)(" + URL.pattern() + ")", Pattern.CASE_INSENSITIVE);
     private static final Pattern EVENT = Pattern.compile("报名|报满|招募|名额|注册截止");
     private static final Pattern HOMEWORK = Pattern.compile("作业|课后练习|习题|实验报告|提交实验|交实验");
+    private static final Pattern COURSE_DELIVERABLE = Pattern.compile(
+            "(?:(?:课程|期末|结课)[小大]?论文|课程报告|课程设计)[\\s\\S]{0,48}(?:要求|布置|截止|截至|提交|上交|选题|完成)"
+            + "|(?:撰写|写一篇|上交|交至|交到)[\\s\\S]{0,24}论文|论文[\\s\\S]{0,32}(?:上交|交至|交到|请[^。！？]{0,15}提交)");
     private static final Pattern REFERENCE = Pattern.compile("资料|文档|附件|讲义|指南|手册|教程");
     private static final Pattern COURSE = Pattern.compile("【([^】]{1,24})】|《([^》]{1,24})》\\s*(?:第|作业|实验)");
     private static final Pattern NUMBER = Pattern.compile("第\\s*([0-9一二两三四五六七八九十]{1,4})\\s*次\\s*作业|作业\\s*([0-9一二两三四五六七八九十]{1,4})(?!点|月|日)|实验\\s*([0-9一二两三四五六七八九十]{1,4})");
@@ -649,6 +652,8 @@ public final class Intake {
     static final Pattern QQ_SOURCE = Pattern.compile("(?<![a-z0-9_./-])qq(?![a-z0-9_./-])");
 
     private Intake() {}
+
+    static boolean courseDeliverable(String text) { return COURSE_DELIVERABLE.matcher(text).find(); }
 
     public static Rule interpret(String instruction, Rule current) {
         instruction = ChatGroups.intakeTargets(instruction);
@@ -810,7 +815,7 @@ public final class Intake {
         Kind kind = chosen;
         if (kind == null) {
             if (GeneralItems.announceEvent(text, link) || source == Source.IMPORT && EVENT.matcher(text).find() && !GeneralItems.question(text)) kind = Kind.EVENT;
-            else if (HOMEWORK.matcher(text).find()) kind = Kind.HOMEWORK;
+            else if (HOMEWORK.matcher(text).find() || courseDeliverable(text)) kind = Kind.HOMEWORK;
             else if (begins != null) kind = Kind.SCHEDULE;
             else if (REFERENCE.matcher(text).find() || link != null && source == Source.IMPORT) kind = Kind.REFERENCE;
             else if (source == Source.IMPORT) kind = Kind.OTHER;

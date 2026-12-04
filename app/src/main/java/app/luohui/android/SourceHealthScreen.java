@@ -11,6 +11,7 @@ import app.luohui.core.CourseProgress;
 import app.luohui.core.FeedChecks;
 import app.luohui.core.FeedRefresh;
 import app.luohui.core.Intake;
+import app.luohui.core.IntakeConnections;
 import app.luohui.core.NotificationReplay;
 import app.luohui.core.SourceStatistics;
 import app.luohui.core.SourceStatistics.Connection;
@@ -27,7 +28,7 @@ import static app.luohui.core.VisualMetrics.*;
 
 final class SourceHealthScreen {
     record Actions(Runnable onCheckAll, Runnable onUpdates, Runnable onSettings, java.util.function.Consumer<Row> onRecover,
-                   java.util.function.Consumer<Provider> onDeadlineReview) {}
+                   java.util.function.Consumer<Provider> onDeadlineReview, java.util.function.Consumer<Provider> onCourse) {}
     enum RecoveryKind { COURSE, CHAT, APP, NOTIFICATIONS, WEB, PENDING_WEB, CALENDAR_ADDRESS }
     record Recovery(RecoveryKind kind, String key, String caption) {}
     record Row(String label, String type, String status, String coverage, Connection connection, Recovery recovery) {}
@@ -71,7 +72,11 @@ final class SourceHealthScreen {
         var courses = new CourseSync(app);
         for (var provider : CourseLinks.ACTIVE_PROVIDERS) {
             var course = courses.sourceHealth(provider, rule);
-            if ((!course.active() || implicit) && !course.connected() && course.state().isEmpty()) continue;
+            if ((!course.active() || implicit) && !course.connected() && course.state().isEmpty()) {
+                rows.add(new Row(provider.label, "课程平台", "尚未设置汇入", "", new Connection("course:" + provider.name(),
+                        false, false, false, Health.UNKNOWN, 0, 0, false), null));
+                continue;
+            }
             boolean checking = CourseSyncJob.checkingAll(provider, course.scope());
             String current = CourseProgress.hash(course.scope());
             var attempt = course.attempt();
@@ -327,6 +332,13 @@ final class SourceHealthScreen {
         if (row.recovery() != null) {
             var button = ui.quietButton(row.recovery().caption(), () -> actions.onRecover().accept(row));
             button.setContentDescription(row.recovery().caption() + " · " + row.label());
+            addSourceAction(ui, card, button);
+        }
+        if (row.connection().key().startsWith("course:") && row.recovery() == null) {
+            var provider = Provider.valueOf(row.connection().key().substring("course:".length()));
+            String caption = row.connection().connected() ? "打开课程平台" : IntakeConnections.ADD_COURSE;
+            var button = ui.quietButton(caption, () -> actions.onCourse().accept(provider));
+            button.setContentDescription(caption + " · " + row.label());
             addSourceAction(ui, card, button);
         }
         if (deadlineGaps > 0) {

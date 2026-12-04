@@ -55,7 +55,53 @@ public final class CalendarIntakeCases {
         }).prepare();
         require(only.rule().calendarFeed(CAL) && only.feeds().size() == 1, "calendar alone still works");
         pendingAddress(empty, next);
+        campusLectureConflicts();
         System.out.println("CalendarIntakeCases passed");
+    }
+
+    private static void campusLectureConflicts() throws Exception {
+        String classes = """
+                BEGIN:VCALENDAR
+                VERSION:2.0
+                BEGIN:VEVENT
+                UID:class
+                DTSTART:20261205T140000Z
+                DTEND:20261205T150000Z
+                SUMMARY:课程
+                END:VEVENT
+                END:VCALENDAR
+                """;
+        String lectures = """
+                BEGIN:VCALENDAR
+                VERSION:2.0
+                BEGIN:VEVENT
+                UID:collides
+                DTSTART:20261205T143000Z
+                DTEND:20261205T153000Z
+                SUMMARY:重叠讲座
+                END:VEVENT
+                BEGIN:VEVENT
+                UID:touches
+                DTSTART:20261205T150000Z
+                DTEND:20261205T160000Z
+                SUMMARY:可参加讲座
+                END:VEVENT
+                BEGIN:VEVENT
+                UID:missing-time
+                DTSTART:20261205T150000Z
+                SUMMARY:须核实时间
+                END:VEVENT
+                END:VCALENDAR
+                """;
+        var time = java.time.Instant.parse("2026-12-04T12:00:00Z").toEpochMilli();
+        var zone = java.time.ZoneId.of("Asia/Shanghai");
+        var compared = CampusLectures.compare(classes, lectures, time, zone);
+        require(compared.toImport().messages().size() == 1
+                && compared.free().getFirst().candidate().title().equals("可参加讲座")
+                && compared.overlaps() == 1 && compared.unverified() == 1,
+                "touching intervals do not overlap, and unknown durations stay unverified");
+        require(CampusLectures.compare(classes.replace("DTEND:20261205T150000Z\n", ""), lectures, time, zone).free().isEmpty(),
+                "an incomplete timetable cannot establish availability");
     }
 
     private static void pendingAddress(InstructionPlan.Snapshot empty, InstructionPlan.Snapshot previous) throws Exception {

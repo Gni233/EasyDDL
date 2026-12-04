@@ -38,6 +38,14 @@ public final class HarnessWorkspaceCases {
             require(proposal != null && proposal.edit().equals(route)
                             && !Files.exists(ChatHistory.historyFile(root, Intake.Source.WECHAT)),
                     "an exact scan proposal does not change scan state or launch a client");
+            String missed = "查找10月17日微信群布置的马克思主义原理论文，之前没有汇入";
+            require(HarnessWorkspace.missingDatedChatNotice(missed) == Intake.Source.WECHAT, "a dated missing notice has a recovery source");
+            var recovery = new HarnessWorkspace(inbox, zone, missed).tools().stream()
+                    .filter(tool -> tool.name().equals("propose_chat_check")).findFirst().orElseThrow();
+            require(recovery.run(new JSONObject().put("source", "微信")).proposal().edit().equals(route),
+                    "a dated missed paper can be proposed for confirmation without a magic keyword");
+            require(HarnessWorkspace.missingDatedChatNotice("只查看微信10月17日的扫描覆盖") == null,
+                    "a coverage question does not request a history scan");
             var unauthorized = new HarnessWorkspace(inbox, zone, "不要补查微信，只查看覆盖");
             var denied = unauthorized.tools().stream().filter(tool -> tool.name().equals("propose_chat_check")).findFirst().orElseThrow();
             try {

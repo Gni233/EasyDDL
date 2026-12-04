@@ -75,7 +75,7 @@ final class IntakePage extends JPanel {
     private final JToggleButton agentMode = modeToggle("启用Agent");
     private final JButton primary = button("处理", true, event -> submit());
     private final JPanel welcome = column(PAPER);
-    private final JPanel suggestions = row(PAPER, FlowLayout.LEFT);
+    private final JPanel suggestions = SettingsView.actions(PAPER, FlowLayout.LEFT);
     private final JPanel suggestion = column(PAPER);
     private final JPanel messages = column(PAPER);
     private final JPanel responseActions = row(PAPER, FlowLayout.LEFT);
@@ -238,8 +238,13 @@ final class IntakePage extends JPanel {
         hint(message);
         suggestions.removeAll();
         if (context != null && context.general()) {
-            for (String example : List.of("这周还有哪些作业？", "看看汇入状态", "设置作业提醒")) {
-                var option = quietButton(example, event -> fill(example.equals("设置作业提醒") ? "所有作业提前 24 小时提醒" : example));
+            for (var example : app.luohui.core.IntakeExamples.COMPOSER) {
+                var option = quietButton(example.label(), event -> {
+                    fill(example.text());
+                    if (example.text().startsWith(app.luohui.core.IntakeExamples.PASTE_PLACEHOLDER)) {
+                        editor.select(0, app.luohui.core.IntakeExamples.PASTE_PLACEHOLDER.length());
+                    }
+                });
                 option.setBackground(RAIL);
                 option.setForeground(INK);
                 option.setFont(font(CAPTION_SIZE, false));
