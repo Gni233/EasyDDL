@@ -59,7 +59,7 @@ public final class CoursePreviews {
     }
 
     public static boolean available(WorkBrief details, String title) {
-        return details != null && (!details.prompts().isBlank() || !details.files().isEmpty()
+        return details != null && (!details.prompts().isBlank() || !details.files().isEmpty() || !details.images().isEmpty()
                 || !details.excerpt(WorkBrief.Section.OVERVIEW, title).isEmpty());
     }
 

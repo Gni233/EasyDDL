@@ -220,13 +220,27 @@
     };
     const overview = Array.from(shell ? shell.querySelectorAll('.infoHead, .work-description, .work-requirements, [data-work-description]') : [])
         .filter(visible).map(element => text(element)).filter(Boolean).join('\n').slice(0, 3000);
-    const sections = prompts.filter(element => promptVisible(element, element)).slice(0, 60).map(element => {
-        const visibleNode = node => promptVisible(node, element);
-        const words = text(element, visibleNode);
-        const images = [...element.querySelectorAll('img')].filter(visibleNode).length;
-        const graphics = images ? `\n含 ${images} 张图片，可在作答页查看。` : '';
-        return (words + graphics).trim();
-    }).filter(Boolean).join('\n\n').slice(0, 18000);
+    const sections = prompts.filter(element => promptVisible(element, element)).slice(0, 60)
+        .map(element => text(element, node => promptVisible(node, element)))
+        .filter(Boolean).join('\n\n').slice(0, 18000);
+    const images = new Map();
+    for (const container of content) {
+        const visibleNode = visibleIn(container);
+        for (const node of container.querySelectorAll('img')) {
+            if (!visibleNode(node) || node.closest('.edui-editor, .avatar, .attach, .edit-attachment')) continue;
+            const source = node.getAttribute('data-original') || node.getAttribute('data-src')
+                || node.currentSrc || node.getAttribute('src');
+            if (!source || node.width === 1 && node.height === 1) continue;
+            try {
+                const url = new URL(source, address);
+                if (url.protocol === 'http:' && url.hostname === address.hostname) url.protocol = 'https:';
+                if (url.protocol !== 'https:' || url.username || url.password || url.port) continue;
+                images.set(url.href, {image:url.href, caption:(node.getAttribute('alt') || '').trim().slice(0, 180)});
+            } catch { }
+            if (images.size >= 24) break;
+        }
+        if (images.size >= 24) break;
+    }
     const files = new Map();
     const fileName = /\.(?:pdf|docx?|pptx?|xlsx?|zip|rar|7z|txt|csv|png|jpe?g|webp|mp[34]|wav|py|java|cpp|c|h)$/i;
     const fileSize = /(?:^|\s)([0-9]+(?:\.[0-9]+)?\s*(?:bytes?|[KMGT]i?B|B))(?:\s|$)/i;
@@ -277,7 +291,7 @@
         if (files.size >= 24) break;
     }
     const attachments = [...files.keys()].join('\n').slice(0, 3000);
-    const work = {overview, prompts: sections, attachments, files: [...files.values()],
+    const work = {overview, prompts: sections, attachments, files: [...files.values()], images: [...images.values()],
         attachmentsScanned: !preview && document.readyState === 'complete' && !pendingFrames};
     const deadline = readDeadline();
     if (deadline) {

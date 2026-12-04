@@ -54,9 +54,10 @@ final class InlineAssignmentPane extends JPanel {
     private final Canvas form = new Canvas();
     private final JLabel caption = Theme.label("", 14, Theme.INK, true);
     private Session active;
+    private Process preview;
     private String selectedKey;
     private String expandedArchive;
-    private final Timer resize = new Timer(35, event -> transmit(active, "resize"));
+    private final Timer resize = new Timer(35, event -> control("resize"));
 
     InlineAssignmentPane(Component details, Path directory, ZoneId zone, Consumer<String> message) {
         super();
@@ -78,7 +79,7 @@ final class InlineAssignmentPane extends JPanel {
         header.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 4));
         header.add(caption, BorderLayout.CENTER);
         header.add(Theme.button("事项摘要", false, event -> {
-            if (confirmLeave()) summary();
+            if (preview != null || confirmLeave()) summary();
         }), BorderLayout.EAST);
         work.add(header, BorderLayout.NORTH);
         form.setBackground(Theme.SURFACE);
@@ -98,7 +99,7 @@ final class InlineAssignmentPane extends JPanel {
             @Override public void ancestorResized(java.awt.event.HierarchyEvent event) { resize.restart(); }
         });
         form.addFocusListener(new FocusAdapter() {
-            @Override public void focusGained(FocusEvent event) { transmit(active, "focus"); }
+            @Override public void focusGained(FocusEvent event) { control("focus"); }
         });
     }
 
@@ -117,6 +118,7 @@ final class InlineAssignmentPane extends JPanel {
                 Consumer<CourseChecks.Receipt> receipt, LongPredicate submitted, Runnable pending, String action) {
         String key = CourseLinks.assignmentKey(link);
         if (key == null) { summary(); return false; }
+        stopPreview();
         var summaryDraft = drafts.get(key);
         if (summaryDraft != null && summaryDraft.loading()) return false;
         if (active != null && active.key.equals(key)) return true;
@@ -157,7 +159,9 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     void followSelection(String link) {
-        selectedKey = CourseLinks.assignmentKey(link);
+        String next = CourseLinks.assignmentKey(link);
+        if (preview != null && !java.util.Objects.equals(next, selectedKey)) summary();
+        selectedKey = next;
         if (expandedArchive != null && !expandedArchive.equals(selectedKey)) expandedArchive = null;
         if (active != null && !active.key.equals(selectedKey)) summary();
         drafts.entrySet().removeIf(entry -> !entry.getKey().equals(selectedKey) && !entry.getValue().dirty()
@@ -343,9 +347,52 @@ final class InlineAssignmentPane extends JPanel {
         flushDrafts(null);
     }
 
+    void preview(String title, String address) {
+        if (address.isEmpty()) return;
+        stopPreview();
+        transmit(active, "hide");
+        active = null;
+        caption.setText(title);
+        caption.setToolTipText(title);
+        cards.show(this, "assignment");
+        long handle = AssignmentHost.window(form);
+        if (handle == 0) { summary(); return; }
+        try {
+            var process = WindowsBridge.start("course-media", "preview", directory.resolve("chaoxing-webview").toString(),
+                    address, Long.toString(handle), Long.toString(ProcessHandle.current().pid()));
+            preview = process;
+            process.onExit().thenRun(() -> SwingUtilities.invokeLater(() -> {
+                if (preview != process) return;
+                preview = null;
+                summary();
+                message.accept("暂时无法预览附件。");
+            }));
+            resize.restart();
+        } catch (IOException unavailable) {
+            summary();
+            message.accept("暂时无法预览附件。");
+        }
+    }
+
+    private void control(String command) {
+        if (preview == null) transmit(active, command);
+        else {
+            try { ChaoxingConnect.sendAssignmentCommand(preview, command); }
+            catch (IOException unavailable) { summary(); }
+        }
+    }
+
+    private void stopPreview() {
+        var current = preview;
+        preview = null;
+        if (current != null) {
+            current.destroy();
+        }
+    }
+
     void showing(boolean visible) {
-        transmit(active, visible ? "show" : "hide");
-        if (visible && active != null) resize.restart();
+        control(visible ? "show" : "hide");
+        if (visible && (active != null || preview != null)) resize.restart();
         else resize.stop();
     }
 
@@ -378,6 +425,7 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     void summary() {
+        stopPreview();
         var previous = active;
         active = null;
         transmit(previous, "hide");
@@ -489,6 +537,7 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     void close() {
+        stopPreview();
         resize.stop();
         active = null;
         sessions.values().forEach(InlineAssignmentPane::closeInput);

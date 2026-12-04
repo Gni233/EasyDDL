@@ -216,6 +216,21 @@ public final class DeadlineBasisCases {
         check(WorkAttachments.scanned(empty.attachments()) && !CoursePreviews.available(empty, TITLE)
                         && WorkAttachments.read(WorkAttachments.prefer(legacy.attachments(), empty.attachments())).size() == 2,
                 "remember a verified empty scan and retain filenames cached earlier");
+        var graphics = new org.json.JSONObject().put("attachmentsScanned", true).put("files", new org.json.JSONArray())
+                .put("images", new org.json.JSONArray()
+                        .put(new org.json.JSONObject().put("image", "https://pu.ananas.chaoxing.com/photo.png").put("caption", "示意图"))
+                        .put(new org.json.JSONObject().put("image", "https://unrelated.example/photo.png")));
+        var illustrated = CoursePreviews.readDetail(graphics, "", ZONE).work();
+        check(illustrated.images().size() == 1 && illustrated.images().getFirst().caption().equals("示意图")
+                        && illustrated.hasAssignmentContent(TITLE)
+                        && WorkAttachments.read(WorkAttachments.prefer(legacy.attachments(), illustrated.attachments())).size() == 2,
+                "keep official illustrations with their captions and upgrade cached filenames");
+        var teacherFile = new WorkAttachments.File("作业 格式.docx", "23 KB", "", embedId);
+        String preview = CourseMedia.preview(url, teacherFile);
+        check(preview.startsWith("https://mooc.mooc.ucas.edu.cn/mooc-ans/ueditorupload/read?objectId=example123")
+                        && preview.contains("%20") && CourseMedia.downloadable(teacherFile) && CourseMedia.previewable(teacherFile)
+                        && CourseMedia.address("http://cs.mooc.ucas.edu.cn/download/example123").startsWith("https://"),
+                "official preview paths are derived from the validated assignment and selected file");
     }
 
     private static void persistDispatchedCoursePreviews() throws Exception {

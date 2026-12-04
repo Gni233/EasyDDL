@@ -29,6 +29,7 @@ import app.luohui.core.ModelRules;
 import app.luohui.core.ModelUsage;
 import app.luohui.core.Timeline;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseMedia;
 import app.luohui.core.CourseLinks.Provider;
 import app.luohui.core.CourseChecks;
 import app.luohui.core.CourseDeadlineReview;
@@ -131,6 +132,7 @@ public final class MainActivity extends Activity {
     private static final int NAMED_NOTIFICATION_PERMISSION = 24;
     private static final int PICK_SUMMARY_FILES = 26;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
+    private final CourseMediaViews courseMedia = new CourseMediaViews(this);
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService draftReader = Executors.newSingleThreadExecutor();
     private Paper ui;
@@ -594,6 +596,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == CourseMediaViews.SAVE_DOCUMENT) {
+            courseMedia.saveResult(result, data);
+            return;
+        }
         if (request == PICK_SUMMARY_FILES) {
             var picker = summaryFilePicker;
             summaryFilePicker = null;
@@ -658,6 +664,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        courseMedia.close();
         cancelIntakeRequest();
         if (notificationIntro != null) notificationIntro.dismiss();
         if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
@@ -2437,6 +2444,7 @@ public final class MainActivity extends Activity {
     }
 
     private void addWorkAttachments(LinearLayout body, InboxStore.Entry entry, WorkBrief work) {
+        for (var image : work.images()) courseMedia.addImage(ui, body, image, entry.link());
         var files = work.files();
         if (files.isEmpty()) return;
         var header = ui.row();
@@ -2452,18 +2460,20 @@ public final class MainActivity extends Activity {
             ui.add(info, ui.text(file.name(), 14, ui.colors.ink(), true), 0);
             if (!file.metadata().isEmpty()) ui.add(info, ui.text(file.metadata(), 11, ui.colors.muted(), false), 2);
             ui.weight(card, info);
-            if (!file.href().isEmpty()) {
-                var download = ui.button("下载", false, () -> {
-                    if (!LinkRouter.external(this, file.href())) toast("无法打开附件链接。");
-                });
+            var fileView = ui.column();
+            ui.add(fileView, card, 0);
+            if (CourseMedia.previewable(file)) {
+                String address = file.embedId().isEmpty() ? file.href() : CourseMedia.preview(entry.link(), file);
+                var preview = ui.button("预览", false, () -> {});
+                preview.setOnClickListener(view -> courseMedia.togglePreview(ui, fileView, preview, address, "预览"));
+                ui.marginButton(card, preview);
+            }
+            if (CourseMedia.downloadable(file)) {
+                var download = ui.button("下载", false, () -> courseMedia.download(entry.link(), file));
                 download.setContentDescription("下载 " + file.name());
                 ui.marginButton(card, download);
-            } else if (CourseAssignmentPane.supports(entry)) {
-                var open = ui.button("平台查看", false, () -> openOriginalAssignment(entry, file.embedId()));
-                open.setContentDescription("平台查看 " + file.name());
-                ui.marginButton(card, open);
             }
-            ui.add(body, card, 5);
+            ui.add(body, fileView, 5);
         }
     }
 

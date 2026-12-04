@@ -24,8 +24,10 @@ public record WorkBrief(String overview, String prompts, String attachments) {
 
     public java.util.List<WorkAttachments.File> files() { return WorkAttachments.read(attachments); }
 
+    public java.util.List<WorkAttachments.Image> images() { return WorkAttachments.images(attachments); }
+
     public boolean hasAssignmentContent(String title) {
-        return !prompts.isBlank() || !excerpt(Section.OVERVIEW, title).isEmpty();
+        return !prompts.isBlank() || !images().isEmpty() || !excerpt(Section.OVERVIEW, title).isEmpty();
     }
 
     public String excerpt(Section section, String title) {

@@ -90,6 +90,12 @@ internal static class LuohuiBridge
             if (args.Length == 6 && args[0] == "assignment-inline")
                 return ChaoxingAssignmentWindow.OpenEmbedded(args[1], args[2], new IntPtr(long.Parse(args[3], CultureInfo.InvariantCulture)),
                     uint.Parse(args[4], CultureInfo.InvariantCulture), args[5]);
+            if (args.Length == 5 && args[0] == "course-media" && args[1] != "preview"
+                && (args[1] == "image" || args[1] == "download" || args[1] == "download-preview"))
+                return CourseMediaWindow.Run(args[1], args[2], args[3], args[4], IntPtr.Zero, 0);
+            if (args.Length == 6 && args[0] == "course-media" && args[1] == "preview")
+                return CourseMediaWindow.Run(args[1], args[2], args[3], "",
+                    new IntPtr(long.Parse(args[4], CultureInfo.InvariantCulture)), uint.Parse(args[5], CultureInfo.InvariantCulture));
             bool qq = args.Length > 0 && args[0] == "qq-history";
             int depth = 3;
             bool extended = args.Length > 7 && int.TryParse(args[6], NumberStyles.None, CultureInfo.InvariantCulture, out depth);

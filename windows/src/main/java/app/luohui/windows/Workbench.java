@@ -5,6 +5,7 @@ import app.luohui.core.AnnouncementHistory;
 import app.luohui.core.ItemActions;
 import app.luohui.core.GeneralItems;
 import app.luohui.core.CourseLinks;
+import app.luohui.core.CourseMedia;
 import app.luohui.core.CourseRoster;
 import app.luohui.core.CourseProgress;
 import app.luohui.core.CourseReview;
@@ -255,6 +256,7 @@ public final class Workbench {
     private int dateHeight = 70;
     private final DetailViewport details = new DetailViewport();
     private InlineAssignmentPane inlineAssignment;
+    private final CourseMediaPane courseMedia;
     private final java.util.EnumMap<WorkBrief.Section, Component> workSections = new java.util.EnumMap<>(WorkBrief.Section.class);
     private Process workContentRead;
     private String workContentAddress;
@@ -317,6 +319,7 @@ public final class Workbench {
         this.inbox = inbox;
         this.appearance = appearance;
         this.model = new DesktopModel(inbox.directory());
+        this.courseMedia = new CourseMediaPane(inbox.directory(), status::setText);
         this.applicationNotices = new WindowsApplicationNotices(inbox);
         this.courseSync = new CourseSync(inbox.directory());
         this.previewAttempts = CoursePreviews.Attempts.forDirectory(inbox.directory());
@@ -1938,7 +1941,11 @@ public final class Workbench {
         if (work == null) return;
         addWorkSection(pane, WorkBrief.Section.OVERVIEW, work.overview());
         addWorkSection(pane, WorkBrief.Section.PROMPTS, work.prompts());
-        var files = work.brief().files();
+        var brief = work.brief();
+        for (var image : brief.images()) {
+            add(pane, courseMedia.image(image, () -> inlineAssignment.preview("作业图片", image.href())), 6);
+        }
+        var files = brief.files();
         if (files.isEmpty()) return;
         var heading = label("附件", 14, INK, true);
         workSections.put(WorkBrief.Section.ATTACHMENTS, heading);
@@ -1956,15 +1963,18 @@ public final class Workbench {
             add(info, wrapped(file.name(), PAPER), file.metadata().isEmpty() ? 0 : 3);
             if (!file.metadata().isEmpty()) add(info, label(file.metadata(), 11, MUTED, false), 0);
             card.add(info, BorderLayout.CENTER);
-            if (!file.href().isEmpty()) {
-                var download = button("下载", false, event -> openLink(file.href()));
-                download.getAccessibleContext().setAccessibleDescription(file.name());
-                card.add(download, BorderLayout.EAST);
-            } else if (embeddedAssignment(item)) {
-                var open = button("平台查看", false, event -> openWork(item.id(), item.link(), file.embedId()));
-                open.getAccessibleContext().setAccessibleDescription(file.name());
-                card.add(open, BorderLayout.EAST);
+            var actions = row(PAPER, FlowLayout.RIGHT);
+            if (CourseMedia.previewable(file)) {
+                String address = file.embedId().isEmpty() ? file.href() : CourseMedia.preview(item.link(), file);
+                actions.add(button("预览", false, event -> inlineAssignment.preview(file.name(), address)));
             }
+            if (CourseMedia.downloadable(file)) {
+                var download = button("下载", false, event ->
+                        courseMedia.download((JButton) event.getSource(), item.link(), file));
+                download.getAccessibleContext().setAccessibleDescription(file.name());
+                actions.add(download);
+            }
+            if (actions.getComponentCount() > 0) card.add(actions, BorderLayout.EAST);
             add(pane, card, 5);
         }
     }
@@ -7435,6 +7445,7 @@ public final class Workbench {
         deviceSync.stop();
         notifications.stop();
         if (inlineAssignment != null) inlineAssignment.close();
+        courseMedia.close();
         chaoxing.stop();
         if (tray != null) SystemTray.getSystemTray().remove(tray);
     }
