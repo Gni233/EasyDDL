@@ -8,6 +8,16 @@ EasyDDL 是一款面向学生的截止日期（DDL）收集与提醒工具，提
 
 *Windows 版事项页，演示数据。*
 
+## 下载
+
+打开 [GitHub Releases](https://github.com/Gni233/EasyDDL/releases) 选择安装包。Windows 初次体验推荐便携 ZIP，Android 下载安装 APK。
+
+| 文件 | 适用场景 |
+| --- | --- |
+| `easyddl-win-x64-版本号.zip` | Windows x64，解压后打开 EasyDDL |
+| `easyddl-android-版本号.apk` | Android 8.0 及以上 |
+| `easyddl-win-notifications-x64-版本号.msix` | Windows 11 x64，使用系统通知收集时选这个版本，并同时下载随附的公钥证书 |
+
 ## 为什么用它
 
 - **一处看全**：微信、QQ、课程平台、网页公告、日历和手动导入，统一进时间轴。
@@ -39,10 +49,10 @@ Windows 和 Android 都可以从系统通知收录 QQ、微信消息。Android �
 
 ### Windows
 
-1. 下载并解压 Windows x64 体验包，打开 `Luohui/Luohui.exe`，保留同目录的 `app` 和 `runtime`。
+1. 将 Windows x64 体验包完整解压到一个文件夹，再打开 `Luohui/Luohui.exe`。课程登录和作答使用 Microsoft Edge WebView2 运行时。
 2. 首次打开，点「汇入课程作业」，在应用内登录国科大在线。
 3. 想收集群聊作业，在「汇入」里设置 QQ / 微信范围，或在「群聊同步」里按需补收聊天历史。
-4. 想在后台静默收集，安装 Windows 11 通知版 MSIX（见下），并从开始菜单打开 EasyDDL。
+4. 若要自动收集 QQ、微信的系统通知，使用 Windows 11 通知版 MSIX，从开始菜单打开 EasyDDL，再授权通知访问。
 5. 需要提醒时保持 EasyDDL 运行；提醒通过应用状态和系统托盘显示。
 
 > Windows 通知版使用测试证书签名。安装前需要管理员把随包公钥证书导入「受信任的人」，并安装 Microsoft Edge WebView2 运行时。
@@ -95,7 +105,7 @@ Windows 和 Android 都可以从系统通知收录 QQ、微信消息。Android �
 
 EasyDDL 不需要模型也能使用：本地规则、手动导入、提醒和同步都可以工作。
 
-配置模型后，可以用更自然的说法设置范围、查询事项、修改截止和生成规则。支持兼容 Chat Completions 的 HTTPS 服务，也支持本机回环 HTTP：
+配置模型后，可以用更自然的说法设置范围、查询事项、修改截止和生成规则。支持兼容 Chat Completions 的 HTTPS 服务。Windows 另外支持本机回环 HTTP。
 
 1. 打开「配置模型」，填写地址、模型名和密钥。
 2. 点「测试连接」，确认能读到 JSON。
@@ -103,7 +113,9 @@ EasyDDL 不需要模型也能使用：本地规则、手动导入、提醒和同
 
 主动使用模型时，应用会向你配置的服务发送指令和处理所需的上下文。常规汇入按本机规则运行，学习通知样式时只发送匿名样式。
 
-在 Windows 汇入页选择「启用Agent」后，模型可以读取事项摘要和来源覆盖状态，提出截止时间、处理状态或提醒的变更。变更和群聊补收沿用应用内的确认流程。
+在「汇入」启用 Agent 后，可以用自然语言提出页面布局和配色调整，预览后再应用。Windows 重新打开应用后生效，Android 确认后即时生效。
+
+Windows Agent 还可以根据你的要求读取事项摘要和来源覆盖状态，并提出截止时间、处理状态或提醒的变更。变更和群聊补收沿用应用内的确认流程。
 
 ## 隐私与数据
 
@@ -150,6 +162,8 @@ Windows 数据目录：`%LOCALAPPDATA%\Luohui`。
 ```
 
 设置 `ANDROID_HOME`，或用 `-AndroidSdk` 指定 SDK。产物在 `out/android/packages`。
+
+发布 APK 时可传入 `-SigningKeyStore` 与 `-SigningKeyAlias`，并通过环境变量 `EASYDDL_ANDROID_KEYSTORE_PASSWORD` 提供签名库密码。签名项使用独立密码时，还需设置 `EASYDDL_ANDROID_KEY_PASSWORD`。
 
 ### 测试
 

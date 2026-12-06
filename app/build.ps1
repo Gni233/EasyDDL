@@ -3,7 +3,9 @@ param(
     [string] $AndroidSdk = $env:ANDROID_HOME,
     [switch] $Offline,
     [switch] $KeepStaging,
-    [string] $DeliveryDirectory = ''
+    [string] $DeliveryDirectory = '',
+    [string] $SigningKeyStore = '',
+    [string] $SigningKeyAlias = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,11 +22,20 @@ function Open-PackageDirectory([string] $Path) {
 if (!$AndroidSdk) { $AndroidSdk = $env:ANDROID_SDK_ROOT }
 if (!$AndroidSdk) { throw 'Set ANDROID_HOME or pass -AndroidSdk with Android SDK Build Tools installed.' }
 $AndroidSdk = (Resolve-Path -LiteralPath $AndroidSdk).ProviderPath
+$signedRelease = [bool] $SigningKeyStore
+if ($signedRelease) {
+    $SigningKeyStore = (Get-Item -LiteralPath $SigningKeyStore -ErrorAction Stop).FullName
+    if (!(Test-Path -LiteralPath $SigningKeyStore -PathType Leaf) -or !$SigningKeyAlias -or !$env:EASYDDL_ANDROID_KEYSTORE_PASSWORD) {
+        throw 'Set the signing key store, key alias, and EASYDDL_ANDROID_KEYSTORE_PASSWORD for a release build.'
+    }
+} elseif ($SigningKeyAlias) {
+    throw 'A signing key alias requires a signing key store.'
+}
 $buildTools = Join-Path $AndroidSdk 'build-tools'
 $signingTools = Get-ChildItem -LiteralPath $buildTools -Directory |
     Where-Object {
         $_.Name -match '^[0-9]+\.[0-9]+\.[0-9]+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'apksigner.bat') -PathType Leaf) -and
-            (!$DeliveryDirectory -or (Test-Path -LiteralPath (Join-Path $_.FullName 'aapt.exe') -PathType Leaf))
+            (!($DeliveryDirectory -or $signedRelease) -or (Test-Path -LiteralPath (Join-Path $_.FullName 'aapt.exe') -PathType Leaf))
     } |
     Sort-Object { [version] $_.Name } -Descending | Select-Object -First 1
 if (!$signingTools) { throw 'Android SDK Build Tools must provide apksigner.bat and, for direct delivery, aapt.exe.' }
@@ -41,7 +52,8 @@ $packageDirectory = (New-Item -ItemType Directory -Path (Join-Path $packageParen
 $log = Join-Path $packageDirectory 'build.log'
 
 "Staging: $stage" | Tee-Object -FilePath $log
-$arguments = @('--no-daemon', '--console=plain', "-PluohuiLocalBuildRun=$run", ':app:assembleDebug')
+$gradleTask = if ($signedRelease) { ':app:assembleRelease' } else { ':app:assembleDebug' }
+$arguments = @('--no-daemon', '--console=plain', "-PluohuiLocalBuildRun=$run", $gradleTask)
 if ($Offline) { $arguments = @('--offline') + $arguments }
 $previousAndroidHome = $env:ANDROID_HOME
 $previousAndroidSdkRoot = $env:ANDROID_SDK_ROOT
@@ -52,8 +64,26 @@ try {
     & (Join-Path $repo 'gradlew.bat') @arguments 2>&1 | Tee-Object -FilePath $log -Append
     if ($LASTEXITCODE -ne 0) { throw "Android build failed. See log: $log" }
 
-    $apkDirectory = Confirm-PlainDirectory (Join-Path $stage 'outputs/apk/debug')
-    $apk = Join-Path $apkDirectory 'app-debug.apk'
+    $variant = if ($signedRelease) { 'release' } else { 'debug' }
+    $apkDirectory = Confirm-PlainDirectory (Join-Path $stage "outputs/apk/$variant")
+    $apk = Join-Path $apkDirectory "app-$variant.apk"
+    $gradleOutput = [IO.Path]::GetFileName($apk)
+    if ($signedRelease) {
+        $gradleOutput = 'app-release-unsigned.apk'
+        $unsigned = Join-Path $apkDirectory $gradleOutput
+        $signingArguments = @('sign', '--ks', $SigningKeyStore, '--ks-key-alias', $SigningKeyAlias,
+            '--ks-pass', 'env:EASYDDL_ANDROID_KEYSTORE_PASSWORD')
+        if ($env:EASYDDL_ANDROID_KEY_PASSWORD) {
+            $signingArguments += @('--key-pass', 'env:EASYDDL_ANDROID_KEY_PASSWORD')
+        }
+        & $apkSigner @signingArguments --out $apk $unsigned 2>&1 | Tee-Object -FilePath $log -Append
+        if ($LASTEXITCODE -ne 0) { throw "APK signing failed. See log: $log" }
+        $aapt = Join-Path $signingTools.FullName 'aapt.exe'
+        $metadata = & $aapt dump badging $apk
+        if ($LASTEXITCODE -ne 0 -or ($metadata -match '^application-debuggable')) {
+            throw 'The signed release APK must be readable and must have debugging disabled.'
+        }
+    }
     $file = Get-Item -LiteralPath $apk -Force
     if ($file.PSIsContainer -or ($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
         throw "Expected a regular signed APK: $apk"
@@ -62,10 +92,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "APK signature verification failed. See log: $log" }
 
     $target = $packageDirectory
-    $name = 'easyddl-android-debug.apk'
+    $name = "easyddl-android-$variant.apk"
     if ($DeliveryDirectory) {
         $aapt = Join-Path $signingTools.FullName 'aapt.exe'
-        $version = Get-AndroidPackageVersion $apk $aapt (Join-Path $apkDirectory 'output-metadata.json')
+        $version = Get-AndroidPackageVersion $apk $aapt (Join-Path $apkDirectory 'output-metadata.json') $gradleOutput
         $target = $DeliveryDirectory
         $name = "easyddl-android-$version.apk"
     }

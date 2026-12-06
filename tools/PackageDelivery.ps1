@@ -90,9 +90,10 @@ function Publish-VerifiedPackages([string] $Directory, [System.Collections.IDict
     }
 }
 
-function Get-AndroidPackageVersion([string] $Apk, [string] $Aapt, [string] $Metadata) {
+function Get-AndroidPackageVersion([string] $Apk, [string] $Aapt, [string] $Metadata,
+        [string] $GradleOutputFile = ([IO.Path]::GetFileName($Apk))) {
     $declared = ConvertFrom-Json (Get-Content -Raw -LiteralPath $Metadata)
-    $entry = @($declared.elements | Where-Object outputFile -ceq ([IO.Path]::GetFileName($Apk)))
+    $entry = @($declared.elements | Where-Object outputFile -ceq $GradleOutputFile)
     $badging = & $Aapt dump badging $Apk
     $package = $badging | Where-Object { $_.StartsWith('package: ') } | Select-Object -First 1
     if ($LASTEXITCODE -ne 0 -or $entry.Count -ne 1 -or $declared.applicationId -cne 'app.luohui.android' -or

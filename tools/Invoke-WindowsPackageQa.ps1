@@ -81,7 +81,8 @@ function Confirm-QaPortable([string] $Path, [string] $SignedPath, [string[]] $Ja
 $root = Confirm-PlainDirectory $QaRoot
 $msixPath = Confirm-QaArchivePath $Msix '.msix'
 $portable = if ($PortableZip) { Confirm-QaArchivePath $PortableZip '.zip' }
-$jarNames = @('app/luohui.jar', 'app/json-20251224.jar', 'app/jsoup-1.24.1.jar')
+$jarNames = @('app/luohui.jar', 'app/json-20251224.jar', 'app/jsoup-1.24.1.jar', 'app/commonmark-0.27.1.jar',
+    'app/commonmark-ext-gfm-tables-0.27.1.jar')
 $optionalNames = @{
     Manifest = 'AppxManifest.xml'
     Launcher = 'app/Luohui.cfg'
@@ -114,7 +115,7 @@ try {
         throw 'The Windows package identity, architecture or launcher version differs from the requested version.'
     }
     if (@($archive.Entries | Where-Object FullName -imatch '^app/[^/]+\.jar$').Count -ne $jarNames.Count) {
-        throw 'The package does not contain the expected three application libraries.'
+        throw 'The package does not contain the expected application libraries.'
     }
     $entries = @(foreach ($name in $jarNames) { Get-QaEntry $archive $name 16MB }
         foreach ($name in $requested) { Get-QaEntry $archive $name 2MB })
