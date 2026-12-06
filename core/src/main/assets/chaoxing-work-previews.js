@@ -1,5 +1,5 @@
 (() => {
-    const requests = __LUOHUI_PREVIEW_REQUESTS__;
+    const requests = __EASYDDL_PREVIEW_REQUESTS__;
     const host = document.defaultView;
     if (!/\/(?:work|homework)\/(?:studentworklist|worklist|work-list|getworklist|listwork|list)(?:[./]|$)/i.test(location.pathname)) return null;
     if (!host || typeof host.AbortController !== 'function' || typeof host.TextDecoder !== 'function') return null;
@@ -21,11 +21,11 @@
     const accepted = requests.filter(safe).slice(0, 3);
     if (!accepted.length) return null;
     const token = JSON.stringify(accepted);
-    const previous = host.__luohuiWorkPreviewJob;
+    const previous = host.__easyddlWorkPreviewJob;
     if (previous && previous.token === token) return previous.result || {pending: true};
 
     const job = {token, result: null};
-    host.__luohuiWorkPreviewJob = job;
+    host.__easyddlWorkPreviewJob = job;
     const read = async candidate => {
         const controller = new host.AbortController();
         const timeout = host.setTimeout(() => controller.abort(), 2200);
@@ -49,8 +49,8 @@
             html += decoder.decode();
             const template = document.createElement('template');
             template.innerHTML = html;
-            const luohuiWorkPreview = {root: template.content, url: candidate.url};
-            const work = __LUOHUI_PREVIEW_DETAIL__;
+            const easyddlWorkPreview = {root: template.content, url: candidate.url};
+            const work = __EASYDDL_PREVIEW_DETAIL__;
             return work ? {reference: candidate.reference, work} : null;
         } catch (_) {
             return null;

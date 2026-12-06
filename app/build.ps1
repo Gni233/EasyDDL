@@ -53,7 +53,7 @@ $log = Join-Path $packageDirectory 'build.log'
 
 "Staging: $stage" | Tee-Object -FilePath $log
 $gradleTask = if ($signedRelease) { ':app:assembleRelease' } else { ':app:assembleDebug' }
-$arguments = @('--no-daemon', '--console=plain', "-PluohuiLocalBuildRun=$run", $gradleTask)
+$arguments = @('--no-daemon', '--console=plain', "-PeasyddlLocalBuildRun=$run", $gradleTask)
 if ($Offline) { $arguments = @('--offline') + $arguments }
 $previousAndroidHome = $env:ANDROID_HOME
 $previousAndroidSdkRoot = $env:ANDROID_SDK_ROOT

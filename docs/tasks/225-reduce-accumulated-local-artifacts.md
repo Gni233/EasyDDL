@@ -8,5 +8,5 @@
 
 ## 验收与后续构建
 
-- 比对 Downloads 中 0.5.37 和 0.5.38 的六份安装包，SHA-256 均一致。Windows 已安装的 0.5.38.0 返回正常，LuohuiSmoke 仍在线，隔离验收模拟器 LuohuiRelease0517 继续复用。
+- 比对 Downloads 中 0.5.37 和 0.5.38 的六份安装包，SHA-256 均一致。Windows 已安装的 0.5.38.0 返回正常，EasyDdlSmoke 仍在线，隔离验收模拟器 EasyDdlRelease0517 继续复用。
 - 日常逻辑验证直接运行核心和平台测试。仅在验收安装升级或交付时生成 ZIP、MSIX 和 APK。Android 测试复用现有隔离实例，启动与结束均禁用快照。

@@ -2,7 +2,7 @@
 
 ## 清理范围
 
-- 确认测试模拟器已停用后，压缩 C 盘四份旧版回归快照和 D 盘一份启动回归快照。C 盘释放约 10 GiB，D 盘释放约 4 GiB。正在使用的 LuohuiSmoke 和后续验收复用的 LuohuiRelease0517 继续保留。
+- 确认测试模拟器已停用后，压缩 C 盘四份旧版回归快照和 D 盘一份启动回归快照。C 盘释放约 10 GiB，D 盘释放约 4 GiB。正在使用的 EasyDdlSmoke 和后续验收复用的 EasyDdlRelease0517 继续保留。
 - 执行环境拦截了旧目录删除。历史 Windows 构建文件采用 NTFS 原位压缩，保留目录内的文件。
 - 保留事项数据、应用安装和 Downloads 中的交付包。0.5.35 与 0.5.36 的六份交付包清理前后 SHA-256 一致。
 
@@ -12,4 +12,4 @@
 
 ## 验收
 
-执行了一次完整的 Windows 构建。输出目录只有 ZIP 和 MSIX，ZIP 包含 Windows 启动程序，MSIX 包含通知桥接程序和 0.5.36.0 清单。已安装的 0.5.36.0 与 LuohuiSmoke 仍在运行。
+执行了一次完整的 Windows 构建。输出目录只有 ZIP 和 MSIX，ZIP 包含 Windows 启动程序，MSIX 包含通知桥接程序和 0.5.36.0 清单。已安装的 0.5.36.0 与 EasyDdlSmoke 仍在运行。

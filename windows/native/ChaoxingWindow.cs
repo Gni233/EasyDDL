@@ -93,7 +93,7 @@ internal sealed class ChaoxingWindow : Form
         script = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-assignments.js"), Encoding.UTF8);
         courseScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-courses.js"), Encoding.UTF8);
         previewScript = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-previews.js"), Encoding.UTF8)
-            .Replace("__LUOHUI_PREVIEW_DETAIL__", File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8));
+            .Replace("__EASYDDL_PREVIEW_DETAIL__", File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "chaoxing-work-detail.js"), Encoding.UTF8));
         workLinks = new ChaoxingWorkLinks(Path.GetDirectoryName(profile));
         Text = campus ? "EasyDDL · 国科大在线" : "EasyDDL · 学习通";
         StartPosition = FormStartPosition.CenterScreen;
@@ -598,7 +598,7 @@ internal sealed class ChaoxingWindow : Form
     private async Task<CourseView> ReadCourseView(string action)
     {
         if (IsDisposed || !IsOfficial(browser.CoreWebView2.Source, false)) return null;
-        foreach (string result in await Evaluate(courseScript.Replace("__LUOHUI_ACTION__", action), action == "work"))
+        foreach (string result in await Evaluate(courseScript.Replace("__EASYDDL_ACTION__", action), action == "work"))
         {
             var view = json.Deserialize<CourseView>(result);
             if (action == "work" && view.state == "work" || view.state == "portal" || view.state == "term-wait" ||
@@ -777,7 +777,7 @@ internal sealed class ChaoxingWindow : Form
                 .Select(reference => new { reference = reference, url = batch.Previews[reference] }).ToArray();
             if (requests.Length == 0) return;
             previewBudget -= requests.Length;
-            string script = previewScript.Replace("__LUOHUI_PREVIEW_REQUESTS__", json.Serialize(requests));
+            string script = previewScript.Replace("__EASYDDL_PREVIEW_REQUESTS__", json.Serialize(requests));
             for (int poll = 0; poll < 24 && !ending && !IsDisposed; poll++)
             {
                 var evaluation = Evaluate(script, true);

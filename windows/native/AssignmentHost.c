@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <wchar.h>
 
-JNIEXPORT jlong JNICALL Java_app_luohui_windows_AssignmentHost_nativeWindow(JNIEnv *environment, jclass type, jobject canvas)
+JNIEXPORT jlong JNICALL Java_app_easyddl_windows_AssignmentHost_nativeWindow(JNIEnv *environment, jclass type, jobject canvas)
 {
     JAWT awt = {0};
     awt.version = JAWT_VERSION_1_4;
@@ -30,7 +30,7 @@ JNIEXPORT jlong JNICALL Java_app_luohui_windows_AssignmentHost_nativeWindow(JNIE
     return (jlong)(intptr_t)window;
 }
 
-JNIEXPORT void JNICALL Java_app_luohui_windows_AssignmentHost_nativeStyleCaption(JNIEnv *environment, jclass type,
+JNIEXPORT void JNICALL Java_app_easyddl_windows_AssignmentHost_nativeStyleCaption(JNIEnv *environment, jclass type,
         jlong handle, jboolean dark, jint background, jint foreground)
 {
     (void)environment;
@@ -129,7 +129,7 @@ static BOOL restoreOwner(HWND window, HANDLE original, BOOL show)
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
 }
 
-JNIEXPORT jint JNICALL Java_app_luohui_windows_AssignmentHost_nativeDesktopOwner(JNIEnv *environment, jclass type,
+JNIEXPORT jint JNICALL Java_app_easyddl_windows_AssignmentHost_nativeDesktopOwner(JNIEnv *environment, jclass type,
         jlong handle, jboolean attach, jboolean showWhenDetached)
 {
     (void)environment;

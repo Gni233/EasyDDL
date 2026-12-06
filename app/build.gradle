@@ -2,7 +2,7 @@ plugins {
     id 'com.android.application'
 }
 
-def localBuildRun = providers.gradleProperty('luohuiLocalBuildRun').getOrNull()
+def localBuildRun = providers.gradleProperty('easyddlLocalBuildRun').getOrNull()
 if (localBuildRun != null) {
     if (!(localBuildRun ==~ /[0-9]{8}-[0-9]{6}-[a-f0-9]{32}/)) {
         throw new GradleException('Invalid local Android packaging run identifier.')
@@ -10,8 +10,8 @@ if (localBuildRun != null) {
     layout.buildDirectory = rootProject.layout.projectDirectory.dir("out/android/staging/${localBuildRun}")
 }
 
-def githubClient = providers.gradleProperty('luohuiGithubAppClientId').orElse(providers.environmentVariable('LUOHUI_GITHUB_APP_CLIENT_ID')).getOrElse('')
-def githubSlug = providers.gradleProperty('luohuiGithubAppSlug').orElse(providers.environmentVariable('LUOHUI_GITHUB_APP_SLUG')).getOrElse('')
+def githubClient = providers.gradleProperty('easyddlGithubAppClientId').orElse(providers.environmentVariable('EASYDDL_GITHUB_APP_CLIENT_ID')).getOrElse('')
+def githubSlug = providers.gradleProperty('easyddlGithubAppSlug').orElse(providers.environmentVariable('EASYDDL_GITHUB_APP_SLUG')).getOrElse('')
 if (!githubClient && !githubSlug) {
     def registration = new Properties()
     def sharedConfig = rootProject.layout.projectDirectory.file('core/src/main/resources/github-sync.properties')
@@ -24,11 +24,11 @@ if (!(githubClient ==~ /[A-Za-z0-9._-]{8,120}/) || !(githubSlug ==~ /[a-z0-9][a-
 }
 
 android {
-    namespace 'app.luohui.android'
+    namespace 'app.easyddl.android'
     compileSdk 35
 
     defaultConfig {
-        applicationId 'app.luohui.android'
+        applicationId 'app.easyddl.android'
         minSdk 26
         targetSdk 35
         versionCode 267

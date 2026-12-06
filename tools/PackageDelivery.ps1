@@ -96,8 +96,8 @@ function Get-AndroidPackageVersion([string] $Apk, [string] $Aapt, [string] $Meta
     $entry = @($declared.elements | Where-Object outputFile -ceq $GradleOutputFile)
     $badging = & $Aapt dump badging $Apk
     $package = $badging | Where-Object { $_.StartsWith('package: ') } | Select-Object -First 1
-    if ($LASTEXITCODE -ne 0 -or $entry.Count -ne 1 -or $declared.applicationId -cne 'app.luohui.android' -or
-            $package -cnotmatch "^package: name='app\.luohui\.android' versionCode='([0-9]+)' versionName='([0-9]+\.[0-9]+\.[0-9]+)'") {
+    if ($LASTEXITCODE -ne 0 -or $entry.Count -ne 1 -or $declared.applicationId -cne 'app.easyddl.android' -or
+            $package -cnotmatch "^package: name='app\.easyddl\.android' versionCode='([0-9]+)' versionName='([0-9]+\.[0-9]+\.[0-9]+)'") {
         throw 'Could not verify the Android package identity and version.'
     }
     if ($Matches[1] -cne [string] $entry[0].versionCode -or $Matches[2] -cne $entry[0].versionName) {
@@ -125,21 +125,21 @@ function Confirm-WindowsPackages([string] $Portable, [string] $Msix, [string] $V
     try {
         $msixZip = [IO.Compression.ZipFile]::OpenRead($Msix)
         [xml] $manifest = Read-PackageText $msixZip 'AppxManifest.xml'
-        if ($manifest.Package.Identity.Name -cne 'Luohui.Workbench' -or $manifest.Package.Identity.Version -cne "$Version.0") {
+        if ($manifest.Package.Identity.Name -cne 'EasyDdl.Workbench' -or $manifest.Package.Identity.Version -cne "$Version.0") {
             throw 'The Windows notification package identity or version differs from the current build.'
         }
-        $versionOption = "java-options=-Dluohui.version=$Version"
-        if (((Read-PackageText $portableZip 'Luohui/app/Luohui.cfg') -split '\r?\n') -cnotcontains $versionOption -or
-                ((Read-PackageText $msixZip 'app/Luohui.cfg') -split '\r?\n') -cnotcontains $versionOption) {
+        $versionOption = "java-options=-Deasyddl.version=$Version"
+        if (((Read-PackageText $portableZip 'EasyDdl/app/EasyDdl.cfg') -split '\r?\n') -cnotcontains $versionOption -or
+                ((Read-PackageText $msixZip 'app/EasyDdl.cfg') -split '\r?\n') -cnotcontains $versionOption) {
             throw 'The Windows launcher version differs from the current build.'
         }
         $signedJars = @($msixZip.Entries | Where-Object FullName -cmatch '^app/[^/]+\.jar$')
-        if ($signedJars.FullName -cnotcontains 'app/luohui.jar' -or
-                @($portableZip.Entries | Where-Object FullName -cmatch '^Luohui/app/[^/]+\.jar$').Count -ne $signedJars.Count) {
+        if ($signedJars.FullName -cnotcontains 'app/easyddl.jar' -or
+                @($portableZip.Entries | Where-Object FullName -cmatch '^EasyDdl/app/[^/]+\.jar$').Count -ne $signedJars.Count) {
             throw 'The Windows variants do not contain a matching set of app libraries.'
         }
         foreach ($entry in $signedJars) {
-            $portableEntry = $portableZip.GetEntry('Luohui/' + $entry.FullName)
+            $portableEntry = $portableZip.GetEntry('EasyDdl/' + $entry.FullName)
             if (!$portableEntry) { throw "Portable package is missing $($entry.FullName)." }
             $signed = $entry.Open()
             try {

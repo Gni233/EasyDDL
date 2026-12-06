@@ -69,8 +69,8 @@ function Confirm-QaPortable([string] $Path, [string] $SignedPath, [string[]] $Ja
     $zip = $null
     try {
         $zip = [IO.Compression.ZipArchive]::new($file, [IO.Compression.ZipArchiveMode]::Read, $true)
-        $null = Get-QaEntry $zip 'Luohui/app/Luohui.cfg' 64KB
-        foreach ($name in $Jars) { $null = Get-QaEntry $zip "Luohui/$name" 16MB }
+        $null = Get-QaEntry $zip 'EasyDdl/app/EasyDdl.cfg' 64KB
+        foreach ($name in $Jars) { $null = Get-QaEntry $zip "EasyDdl/$name" 16MB }
         Confirm-WindowsPackages $Path $SignedPath $Version $SignerThumbprint
     } finally {
         if ($zip) { $zip.Dispose() }
@@ -81,12 +81,12 @@ function Confirm-QaPortable([string] $Path, [string] $SignedPath, [string[]] $Ja
 $root = Confirm-PlainDirectory $QaRoot
 $msixPath = Confirm-QaArchivePath $Msix '.msix'
 $portable = if ($PortableZip) { Confirm-QaArchivePath $PortableZip '.zip' }
-$jarNames = @('app/luohui.jar', 'app/json-20251224.jar', 'app/jsoup-1.24.1.jar', 'app/commonmark-0.27.1.jar',
+$jarNames = @('app/easyddl.jar', 'app/json-20251224.jar', 'app/jsoup-1.24.1.jar', 'app/commonmark-0.27.1.jar',
     'app/commonmark-ext-gfm-tables-0.27.1.jar')
 $optionalNames = @{
     Manifest = 'AppxManifest.xml'
-    Launcher = 'app/Luohui.cfg'
-    Bridge = 'LuohuiBridge.exe'
+    Launcher = 'app/EasyDdl.cfg'
+    Bridge = 'EasyDdlBridge.exe'
     AssignmentHost = 'EasyDdlAssignmentHost.dll'
     CourseScripts = @('chaoxing-assignments.js', 'chaoxing-courses.js', 'chaoxing-work-detail.js', 'chaoxing-work-previews.js')
 }
@@ -106,12 +106,12 @@ try {
     $package.Position = 0
     $archive = [IO.Compression.ZipArchive]::new($package, [IO.Compression.ZipArchiveMode]::Read, $true)
     $null = Get-QaEntry $archive 'AppxManifest.xml' 64KB
-    $null = Get-QaEntry $archive 'app/Luohui.cfg' 64KB
+    $null = Get-QaEntry $archive 'app/EasyDdl.cfg' 64KB
     [xml] $manifest = Read-PackageText $archive 'AppxManifest.xml'
     $identity = $manifest.Package.Identity
-    if ($identity.Name -cne 'Luohui.Workbench' -or $identity.Version -cne "$Version.0" -or
+    if ($identity.Name -cne 'EasyDdl.Workbench' -or $identity.Version -cne "$Version.0" -or
             $identity.ProcessorArchitecture -cne 'x64' -or
-            ((Read-PackageText $archive 'app/Luohui.cfg') -split '\r?\n') -cnotcontains "java-options=-Dluohui.version=$Version") {
+            ((Read-PackageText $archive 'app/EasyDdl.cfg') -split '\r?\n') -cnotcontains "java-options=-Deasyddl.version=$Version") {
         throw 'The Windows package identity, architecture or launcher version differs from the requested version.'
     }
     if (@($archive.Entries | Where-Object FullName -imatch '^app/[^/]+\.jar$').Count -ne $jarNames.Count) {

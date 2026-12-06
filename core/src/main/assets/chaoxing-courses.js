@@ -185,4 +185,4 @@
         ? next.href : '';
     return {state: 'list', term, currentTerm, allTerms, empty, courses: courses.slice(0, 100), next: nextPage,
         partial: courses.length > 100 || candidateCards > courses.length || more && !nextPage};
-})('__LUOHUI_ACTION__')
+})('__EASYDDL_ACTION__')
