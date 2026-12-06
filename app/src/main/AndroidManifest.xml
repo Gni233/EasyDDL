@@ -16,7 +16,7 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction"
         android:enableOnBackInvokedCallback="false"
-        android:icon="@drawable/ic_luohui"
+        android:icon="@drawable/ic_easyddl"
         android:label="EasyDDL"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">

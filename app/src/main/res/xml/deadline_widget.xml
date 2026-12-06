@@ -1,5 +1,5 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:configure="app.luohui.android.DeadlineWidgetConfig"
+    android:configure="app.easyddl.android.DeadlineWidgetConfig"
     android:description="@string/deadline_widget_description"
     android:initialLayout="@layout/deadline_widget"
     android:minWidth="250dp"

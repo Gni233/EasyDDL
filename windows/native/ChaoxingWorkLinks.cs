@@ -12,7 +12,7 @@ using Microsoft.Web.WebView2.Core;
 
 internal sealed class ChaoxingWorkLinks
 {
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Luohui.CourseWorkLinks.v1");
+    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("EasyDdl.CourseWorkLinks.v1");
     private static readonly string[] Ids = { "courseId", "clazzId", "classId", "cpi", "workId", "answerId", "workAnswerId", "workRelationId", "homeworkId" };
     private readonly string path;
     private readonly string listPath;

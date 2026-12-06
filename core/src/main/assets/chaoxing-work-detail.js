@@ -1,5 +1,5 @@
 (() => {
-    const preview = typeof luohuiWorkPreview !== 'undefined' ? luohuiWorkPreview : null;
+    const preview = typeof easyddlWorkPreview !== 'undefined' ? easyddlWorkPreview : null;
     const openAttachment = typeof easyDdlOpenAttachment === 'string' ? easyDdlOpenAttachment : '';
     const statusOnly = typeof easyDdlSubmissionStatusOnly !== 'undefined' && easyDdlSubmissionStatusOnly;
     const root = preview ? preview.root : document;

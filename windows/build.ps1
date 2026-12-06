@@ -5,8 +5,8 @@ param(
     [string] $WindowsSdk = '',
     [string] $VCTools = $env:VCToolsInstallDir,
     [string] $SigningThumbprint = '',
-    [string] $GitHubAppClientId = $env:LUOHUI_GITHUB_APP_CLIENT_ID,
-    [string] $GitHubAppSlug = $env:LUOHUI_GITHUB_APP_SLUG,
+    [string] $GitHubAppClientId = $env:EASYDDL_GITHUB_APP_CLIENT_ID,
+    [string] $GitHubAppSlug = $env:EASYDDL_GITHUB_APP_SLUG,
     [string] $BuildRoot = '',
     [switch] $KeepAppImage,
     [string] $DeliveryDirectory = '',
@@ -118,13 +118,13 @@ try {
     $sources = @(Get-ChildItem -LiteralPath $sourceRoots -Filter '*.java' -File -Recurse | ForEach-Object FullName)
     & $javac --release 21 -encoding UTF-8 -cp "$JsonJar;$htmlJar;$markdownJar;$tablesJar" -d $classes @sources
     if ($LASTEXITCODE -ne 0) { throw 'Windows Java compilation failed.' }
-    $brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_luohui.png'
-    Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/luohui/windows/ic_luohui.png')
-    Set-Content -Encoding ascii -LiteralPath (Join-Path $classes 'app/luohui/windows/github-sync.properties') -Value @(
+    $brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_easyddl.png'
+    Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/easyddl/windows/ic_easyddl.png')
+    Set-Content -Encoding ascii -LiteralPath (Join-Path $classes 'app/easyddl/windows/github-sync.properties') -Value @(
         "client=$GitHubAppClientId", "slug=$GitHubAppSlug"
     )
 
-    $assembly = Join-Path $inputDir 'luohui.jar'
+    $assembly = Join-Path $inputDir 'easyddl.jar'
     $manifest = Join-Path $work 'JarManifest.mf'
     Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName $htmlName $markdownName $tablesName", '')
     & $jar --create --file $assembly --manifest $manifest -C $classes .
@@ -134,22 +134,22 @@ try {
     Copy-Item -LiteralPath $markdownJar -Destination (Join-Path $inputDir $markdownName)
     Copy-Item -LiteralPath $tablesJar -Destination (Join-Path $inputDir $tablesName)
 
-    $icoPath = Join-Path $work 'luohui.ico'
+    $icoPath = Join-Path $work 'easyddl.ico'
     $iconClasspath = "$classes;$JsonJar"
-    & $java -cp $iconClasspath app.luohui.windows.Workbench --write-icon $icoPath
+    & $java -cp $iconClasspath app.easyddl.windows.Workbench --write-icon $icoPath
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icon.' }
 
     $packageArgs = @(
-        '--type', 'app-image', '--name', 'Luohui', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
-        '--main-jar', 'luohui.jar', '--main-class', 'app.luohui.windows.Workbench', '--icon', $icoPath,
-        '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Dluohui.version=$version",
+        '--type', 'app-image', '--name', 'EasyDdl', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
+        '--main-jar', 'easyddl.jar', '--main-class', 'app.easyddl.windows.Workbench', '--icon', $icoPath,
+        '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Deasyddl.version=$version",
         '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
     )
     & $jpackage @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
 
-    $appDir = Join-Path $imageDir 'Luohui'
-    $bridge = Join-Path $appDir 'LuohuiBridge.exe'
+    $appDir = Join-Path $imageDir 'EasyDdl'
+    $bridge = Join-Path $appDir 'EasyDdlBridge.exe'
     $nativeDir = Join-Path $PSScriptRoot 'native'
     $nativeSources = @(Get-ChildItem -LiteralPath $nativeDir -Filter '*.cs' -File | ForEach-Object FullName)
     $webViewFiles = @('lib/net462/Microsoft.Web.WebView2.Core.dll', 'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
@@ -199,7 +199,7 @@ try {
     $packageManifest.Package.Identity.Version = "$version.0"
     $appxManifest = Join-Path $appDir 'AppxManifest.xml'
     $packageManifest.Save($appxManifest)
-    & $java -cp $iconClasspath app.luohui.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
+    & $java -cp $iconClasspath app.easyddl.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
     if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
     $priConfig = Join-Path $work 'priconfig.xml'
     & $makePri createconfig /cf $priConfig /dq en-US /o
@@ -211,13 +211,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }
     if ($SigningThumbprint) {
         $cert = Get-Item -LiteralPath ("Cert:/CurrentUser/My/" + $SigningThumbprint)
-        if ($cert.Subject -ne 'CN=Luohui Development' -or -not $cert.HasPrivateKey) {
-            throw 'The selected certificate must have the Luohui Development publisher and a private key.'
+        if ($cert.Subject -ne 'CN=EasyDdl Development' -or -not $cert.HasPrivateKey) {
+            throw 'The selected certificate must have the EasyDdl Development publisher and a private key.'
         }
         $signTool = Join-Path (Split-Path $makeAppx -Parent) 'signtool.exe'
         & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint $msix
         if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Windows notification package.' }
-        $publicCert = Join-Path $work 'luohui-notifications-dev.cer'
+        $publicCert = Join-Path $work 'easyddl-notifications-dev.cer'
         Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
     }
     if ($DeliveryDirectory) {
@@ -227,7 +227,7 @@ try {
     $files = [ordered] @{}
     if ($SigningThumbprint) { $files[[IO.Path]::GetFileName($publicCert)] = $publicCert }
     foreach ($file in @($zip, $msix)) { $files[[IO.Path]::GetFileName($file)] = $file }
-    if ($KeepAppImage) { Write-Output (Join-Path $appDir 'Luohui.exe') }
+    if ($KeepAppImage) { Write-Output (Join-Path $appDir 'EasyDdl.exe') }
     foreach ($art in (Publish-VerifiedPackages $deliveryTarget $files)) {
         "Package: $($art.Path) (SHA-256 $($art.Hash))" | Add-Content -LiteralPath $deliveryLog
         Write-Output $art.Path

@@ -64,14 +64,14 @@ internal sealed class WindowsEditorDraftStore
     private void WriteLocked(Dictionary<string, Edit> stored)
     {
         if (stored.Count == 0) File.Delete(path);
-        else LuohuiBridge.WriteProtected(path, Entropy, Json.Serialize(stored));
+        else EasyDdlBridge.WriteProtected(path, Entropy, Json.Serialize(stored));
     }
 
     private Dictionary<string, Edit> ReadLocked()
     {
         try
         {
-            var records = Json.Deserialize<Dictionary<string, Edit>>(LuohuiBridge.ReadProtectedText(path, Entropy));
+            var records = Json.Deserialize<Dictionary<string, Edit>>(EasyDdlBridge.ReadProtectedText(path, Entropy));
             if (records == null) throw new IOException("Invalid course editor drafts.");
             foreach (var edit in records.Values)
             {

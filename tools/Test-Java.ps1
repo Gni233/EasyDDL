@@ -48,8 +48,8 @@ try {
     $libraries = @($dependencies.JsonJar, $dependencies.HtmlJar, $dependencies.MarkdownJar, $dependencies.TablesJar) -join [IO.Path]::PathSeparator
     & $javac --release 21 -encoding UTF-8 -cp $libraries -d $classes "@$compilerInputs"
     if ($LASTEXITCODE -ne 0) { throw 'Java regression compilation failed.' }
-    $windowsResources = Join-Path $classes 'app/luohui/windows'
-    Copy-Item -LiteralPath (Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_luohui.png') -Destination $windowsResources
+    $windowsResources = Join-Path $classes 'app/easyddl/windows'
+    Copy-Item -LiteralPath (Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_easyddl.png') -Destination $windowsResources
     Copy-Item -LiteralPath (Join-Path $repo 'core/src/main/resources/github-sync.properties') -Destination $windowsResources
 
     $classpath = @($classes, $libraries) -join [IO.Path]::PathSeparator
@@ -59,7 +59,7 @@ try {
         $case = (New-Item -ItemType Directory -Path (Join-Path $stage $entry)).FullName
         Write-Output "Running $entry"
         & $java '-Djava.awt.headless=true' '-Dfile.encoding=UTF-8' "-Djava.io.tmpdir=$case" "-Duser.home=$case" `
-            "-Dluohui.data=$case" "-Dluohui.bridge=$bridge" -cp $classpath $entry
+            "-Deasyddl.data=$case" "-Deasyddl.bridge=$bridge" -cp $classpath $entry
         if ($LASTEXITCODE -ne 0) { throw "Java regression suite failed: $entry (exit $LASTEXITCODE)." }
         $count++
     }
