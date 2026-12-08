@@ -185,7 +185,7 @@ public final class MainActivity extends Activity {
     private EditText intakeEditor;
     private LinearLayout intakeExampleOptions;
     private View bottomNavigation;
-    private View widgetRecommendation;
+    private AlertDialog widgetRecommendation;
     private boolean widgetRecommendationAvailable;
     private long widgetRecommendationRevision;
     private final Runnable readWidgetRecommendation = this::readWidgetRecommendation;
@@ -457,7 +457,10 @@ public final class MainActivity extends Activity {
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener courseStateChanged = (values, key) -> {
         main.removeCallbacks(courseAnswersChanged);
         if (settingsOpen || resumed && (sourcePage() || openedId < 0 && firstCourseEmpty)) this.changes.run();
-        else main.post(courseAnswersChanged);
+        else {
+            main.post(courseAnswersChanged);
+            checkWidgetRecommendation();
+        }
     };
     private final Runnable refresh = () -> {
         if (!isDestroyed() && !isFinishing()) {
@@ -643,14 +646,19 @@ public final class MainActivity extends Activity {
         });
         if (sourceCheckFeedback.isEmpty()) sourceCheckFeedback = IntakeCheckAll.lastFeedback();
         if (preferences.capturing() && !NotificationCapture.isConnected()) refreshNotificationConnection();
-        checkWidgetRecommendation();
         render(true);
+        checkWidgetRecommendation();
         main.post(deadlineClock);
         if (namedNotificationCheck != null) namedNotificationCheck.resume();
         courseAnswersChanged.run();
         Reminders.restore(this);
         CourseSyncJob.schedule(this);
         if (deviceSync != null) deviceSync.restore();
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) showWidgetRecommendation();
     }
 
     private void completeOnboarding() {
@@ -767,6 +775,7 @@ public final class MainActivity extends Activity {
         courseAnswerUpdates.clear();
         main.removeCallbacks(refresh);
         main.removeCallbacks(readWidgetRecommendation);
+        if (widgetRecommendation != null) widgetRecommendation.dismiss();
         executor.shutdown();
         draftReader.shutdownNow();
         courseDrafts.close();
@@ -947,7 +956,6 @@ public final class MainActivity extends Activity {
 
     private void renderOnboarding() {
         bottomNavigation = null;
-        widgetRecommendation = null;
         sourceNav = null;
         activeNav = null;
         nearestDeadline = null;
@@ -1032,7 +1040,6 @@ public final class MainActivity extends Activity {
         sourceNav = null;
         activeNav = null;
         bottomNavigation = null;
-        widgetRecommendation = null;
         nearestDeadline = null;
         detailDeadlineCard = null;
         queryReturnButton = null;
@@ -1120,7 +1127,6 @@ public final class MainActivity extends Activity {
         if (settingsOpen) settings(contents);
         else if (intakeVisible) {
             intake(contents);
-            addWidgetRecommendation(contents);
             root.addView(intakeComposer(), new LinearLayout.LayoutParams(-1, -2));
         }
         else if (sourcesVisible) showSourceHealth(contents);
@@ -1431,11 +1437,21 @@ public final class MainActivity extends Activity {
     }
 
     private void checkWidgetRecommendation() {
-        if (!resumed || onboardingActive || preferences.widgetRecommendationHandled()) return;
+        if (!resumed || onboardingActive || widgetRecommendation != null || preferences.widgetRecommendationHandled()) return;
         widgetRecommendationRevision++;
         main.removeCallbacks(readWidgetRecommendation);
-        if (DeadlineWidget.placed(this)) dismissWidgetRecommendation();
-        else main.postDelayed(readWidgetRecommendation, 150);
+        if (DeadlineWidget.placed(this)) {
+            preferences.markWidgetRecommendationHandled();
+            return;
+        }
+        var rule = preferences.rule();
+        if (COURSE_PLATFORMS.stream().anyMatch(provider -> rule.courseHomework(provider) && courses.hasSession(provider))) {
+            widgetRecommendationAvailable = true;
+            showWidgetRecommendation();
+        } else {
+            widgetRecommendationAvailable = false;
+            main.postDelayed(readWidgetRecommendation, 150);
+        }
     }
 
     private void readWidgetRecommendation() {
@@ -1448,40 +1464,38 @@ public final class MainActivity extends Activity {
             main.post(() -> {
                 if (isDestroyed() || isFinishing() || revision != widgetRecommendationRevision
                         || preferences.widgetRecommendationHandled()) return;
-                boolean appeared = available && !widgetRecommendationAvailable;
                 widgetRecommendationAvailable = available;
-                updateWidgetRecommendation();
-                if (appeared && intakePage()) followIntakeEnd();
+                showWidgetRecommendation();
             });
         });
     }
 
-    private void addWidgetRecommendation(LinearLayout parent) {
-        if (preferences.widgetRecommendationHandled()) return;
-        var card = ui.panel(ui.colors.surface());
-        ui.add(card, ui.text(getString(R.string.deadline_widget_recommendation), CAPTION_SIZE, ui.colors.ink(), false), 0);
-        ui.add(card, ui.actionRow(ui.button(getString(R.string.deadline_widget_setup), true, () -> {
-            if (intakePage()) hideIntakeKeyboard();
-            DeadlineWidgetSetup.show(this, ui);
-        }), ui.quietButton(getString(R.string.deadline_widget_skip), this::dismissWidgetRecommendation)), SPACING_SMALL);
-        widgetRecommendation = card;
-        updateWidgetRecommendation();
-        ui.add(parent, card, intakePage() ? SPACING_MEDIUM : 0);
-    }
-
-    private void updateWidgetRecommendation() {
-        if (widgetRecommendation != null) widgetRecommendation.setVisibility(widgetRecommendationAvailable ? View.VISIBLE : View.GONE);
-    }
-
-    private void dismissWidgetRecommendation() {
-        preferences.markWidgetRecommendationHandled();
-        widgetRecommendationAvailable = false;
-        updateWidgetRecommendation();
+    private void showWidgetRecommendation() {
+        if (!widgetRecommendationAvailable || !resumed || onboardingActive || !hasWindowFocus() || isFinishing()
+                || isDestroyed() || widgetRecommendation != null || preferences.widgetRecommendationHandled()) return;
+        if (DeadlineWidget.placed(this)) {
+            preferences.markWidgetRecommendationHandled();
+            return;
+        }
+        widgetRecommendation = new AlertDialog.Builder(this)
+                .setTitle(R.string.deadline_widget_recommendation_title)
+                .setMessage(R.string.deadline_widget_recommendation)
+                .setNegativeButton(R.string.deadline_widget_skip, (dialog, choice) -> preferences.markWidgetRecommendationHandled())
+                .setPositiveButton(R.string.deadline_widget_setup, (dialog, choice) -> {
+                    preferences.markWidgetRecommendationHandled();
+                    main.post(() -> {
+                        if (resumed && !isFinishing() && !isDestroyed()) DeadlineWidgetSetup.show(this, ui);
+                    });
+                })
+                .setOnCancelListener(dialog -> preferences.markWidgetRecommendationHandled())
+                .create();
+        widgetRecommendation.setOnDismissListener(dialog -> widgetRecommendation = null);
+        widgetRecommendation.show();
+        ui.styleSettingsDialog(widgetRecommendation);
     }
 
     private void inbox(LinearLayout body) {
         expandedOriginals = -1;
-        addWidgetRecommendation(body);
         nearestDeadline = ui.text("", CAPTION_SIZE, ui.colors.muted(), false);
         nearestDeadline.setVisibility(View.GONE);
         var summary = ui.row();

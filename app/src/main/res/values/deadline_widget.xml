@@ -10,7 +10,8 @@
     <string name="deadline_widget_row_description">%1$s，%2$s 截止</string>
     <string name="deadline_widget_setup">添加桌面卡片</string>
     <string name="deadline_widget_view_setup">从桌面添加</string>
-    <string name="deadline_widget_recommendation">把最近的截止时间放到桌面，打开手机就能看见。</string>
+    <string name="deadline_widget_recommendation_title">在桌面查看截止时间</string>
+    <string name="deadline_widget_recommendation">把「最近DDL」放到桌面，打开手机就能看到即将截止的事项。</string>
     <string name="deadline_widget_skip">暂不</string>
     <string name="deadline_widget_awaiting_pin">请在桌面确认添加</string>
     <string name="deadline_widget_manual">长按桌面打开小组件，在 EasyDDL 下选择「倒计时」「最近一项」或「截止列表」。\n\n鸿蒙 4.2 可在桌面双指捏合，打开「服务卡片」，滑到底部进入「窗口小工具」。\n\n添加后可长按卡片，拖动边框调整大小。</string>
