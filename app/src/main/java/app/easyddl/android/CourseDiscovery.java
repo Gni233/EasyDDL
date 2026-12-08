@@ -416,7 +416,7 @@ final class CourseDiscovery {
             advance();
             return;
         }
-        sync.catalogReached(provider);
+        sync.verifiedCourseSession(provider);
         if (provider == Provider.UCAS && verifiedPrimary) {
             roster = CourseRoster.fromCatalog(term, courses.stream().map(course -> new CourseRoster.Card(course.title(), course.target()))
                     .collect(java.util.stream.Collectors.toList()), System.currentTimeMillis());

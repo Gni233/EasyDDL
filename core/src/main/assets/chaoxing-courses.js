@@ -64,8 +64,15 @@
         // The authenticated portal exposes these entries in a dropdown, which may be collapsed.
         const space = links.find(element => clean(element.textContent) === '个人空间');
         const signedIn = links.some(element => clean(element.textContent) === '退出登录');
+        if (action === 'session') {
+            const signIn = links.some(element => /^(登录|请登录|立即登录|校园登录|校内登录)$/.test(clean(element.textContent)));
+            return !document.querySelector('input[type="password"]') && (signedIn || space && !signIn)
+                ? {state: 'authenticated'} : null;
+        }
         return space || signedIn ? {state: 'portal'} : null;
     }
+
+    if (action === 'session' && (!campusCatalog || document.querySelector('input[type="password"]'))) return null;
 
     const roots = [...document.querySelectorAll('#courselist, #courseData')].filter(visible);
     const listRoute = /\/courselist\/(?:mycourse|courselist)(?:[./]|$)/i.test(here.pathname);
@@ -107,7 +114,7 @@
             }
             return {state: 'term-wait'};
         }
-        if (action !== 'review-all' && !term && allTerms) {
+        if (action === 'list' && !term && allTerms) {
             const campusSelect = document.querySelector('#selectddxs');
             const campusTrigger = campusSelect && campusSelect.querySelector('.zse_p');
             if (campusTrigger && visible(campusTrigger)) {
@@ -175,6 +182,7 @@
     const courses = [...courseLinks.values()];
     const nodes = [...document.querySelectorAll('body *')].filter(node => node.childElementCount === 0 && visible(node));
     const empty = !courses.length && nodes.some(node => /^(暂无课程|暂无数据|没有课程)[。！~～! ]*$/.test(clean(node.textContent)));
+    if (action === 'session') return courses.length || empty ? {state: 'authenticated'} : null;
     const more = nodes.some(node => /^(下一页|下页|加载更多|查看更多课程)$/.test(clean(node.textContent)) &&
         !node.closest('[disabled], [aria-disabled="true"], .disabled'));
     const nextButton = [...document.querySelectorAll('a[href]')].find(element =>

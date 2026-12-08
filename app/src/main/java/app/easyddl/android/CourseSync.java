@@ -95,7 +95,7 @@ final class CourseSync {
         edit.apply();
     }
 
-    void catalogReached(Provider provider) {
+    void verifiedCourseSession(Provider provider) {
         String key = provider.name();
         var edit = values.edit().putLong(key + ".catalog", System.currentTimeMillis());
         if (state(provider).equals(State.LOGIN.name())) edit.remove(key + ".state").putLong(key + ".next", 0);
