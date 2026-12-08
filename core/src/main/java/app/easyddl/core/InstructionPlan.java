@@ -725,7 +725,7 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
                 case "CAMPUS_LECTURES" -> external = UcasLecturePortal.request(routing.getJSONObject("campusLectures"), original);
                 case "APPEARANCE" -> {
                     if (style == null) throw new IllegalArgumentException("请在汇入中开启 Agent 来调整外观。");
-                    external = InterfaceStyle.propose(routing.getJSONObject("appearance"), style, base, false);
+                    external = InterfaceStyle.propose(routing.getJSONObject("appearance"), style, base, false, original);
                 }
                 case "UNSUPPORTED" -> throw new IllegalArgumentException("当前事项规则还无法执行「" + clause + "」。");
                 default -> throw new IllegalArgumentException("模型返回了无法识别的规则类型。");

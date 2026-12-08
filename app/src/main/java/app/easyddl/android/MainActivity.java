@@ -134,8 +134,8 @@ public final class MainActivity extends Activity {
     private static final String INTAKE_PREVIEW_READY = "已生成规则预览。";
     private static final Intake.Kind[] KINDS = Intake.Kind.values();
     private static final List<Provider> COURSE_PLATFORMS = CourseLinks.ACTIVE_PROVIDERS;
-    private static final int AXIS_DAY = 68;
-    private static final int AXIS_ROW = 56;
+    private static final int AXIS_DAY = 72;
+    private static final int AXIS_ROW = 64;
     private static final int AXIS_DOT = 10;
     private static final int DETAIL_WIDTH = 680;
     private static final int WIDE_DETAIL = 720;
@@ -200,7 +200,10 @@ public final class MainActivity extends Activity {
     private IntakePreview intakePreview;
     private LinearLayout timeline;
     private TextView nearestDeadline;
-    private List<HomeworkDates.Date> visibleDeadlines = List.of();
+    private List<DeadlinePresentation.Entry> activeDeadlines = List.of();
+    private DeadlinePresentation.Nearest nearestEntry;
+    private LocalDate nearestAxisDay;
+    private AgendaSelection.Ref currentEntryRef;
     private Paper.DeadlineCard detailDeadlineCard;
     private FrameLayout dateStrip;
     private TimelineScrollView dateScroll;
@@ -970,12 +973,13 @@ public final class MainActivity extends Activity {
         var page = ui.column();
         page.setPadding(ui.dp(28), ui.dp(72), ui.dp(28), ui.dp(32));
 
-        var heading = ui.text("把作业和截止日期放在一起", PAGE_TITLE_SIZE, ui.colors.ink(), true);
+        var heading = ui.text("把作业截止时间集中到一处", DETAIL_TITLE_SIZE, ui.colors.ink(), DETAIL_TITLE_WEIGHT);
         heading.setGravity(Gravity.START);
         ui.heading(heading);
         ui.add(page, heading, 0);
 
-        var explanation = ui.text("先用一种方式添加，其他来源以后随时设置。", BODY_SIZE + 1, ui.colors.muted(), false);
+        var explanation = ui.text("从课程平台、QQ / 微信通知或粘贴内容添加；截止前会在手机通知提醒，也能在桌面小组件查看。",
+                BODY_TEXT_SIZE, ui.colors.body(), false);
         explanation.setGravity(Gravity.START);
         ui.add(page, explanation, 10);
 
@@ -983,11 +987,7 @@ public final class MainActivity extends Activity {
                 () -> finishOnboarding(() -> addCourseHomework(IntakeConnections.Course.CHOOSE))), 36);
         ui.add(page, ui.button("粘贴文字或链接", false,
                 () -> finishOnboarding(() -> importDialog("", ""))), 10);
-        ui.add(page, ui.button("读取群消息通知", false, () -> finishOnboarding(this::enableCapture)), 10);
-
-        var captureDetail = ui.text("QQ / 微信", CAPTION_SIZE + 1, ui.colors.muted(), false);
-        captureDetail.setGravity(Gravity.CENTER_HORIZONTAL);
-        ui.add(page, captureDetail, 6);
+        ui.add(page, ui.button("读取 QQ / 微信通知", false, () -> finishOnboarding(this::enableCapture)), 10);
 
         var later = ui.quietButton("稍后再设置", () -> finishOnboarding(null));
         ui.add(page, later, 18);
@@ -1288,10 +1288,10 @@ public final class MainActivity extends Activity {
         var status = deadlineStatus(entry, point(entry));
         var card = ui.column();
         card.setPadding(ui.dp(18), 0, ui.dp(18), ui.dp(7));
-        if (date == null) ui.add(card, ui.deadlineText(Timeline.WAITING_FOR_DATE, 12, status, false), 0);
+        if (date == null) ui.add(card, ui.deadlineText(Timeline.WAITING_FOR_DATE, 12, status, historical(entry), false), 0);
         else if (getResources().getConfiguration().screenHeightDp < 420) {
             var text = DeadlinePresentation.card(date, System.currentTimeMillis(), ZoneId.systemDefault(), false).time();
-            ui.add(card, ui.deadlineText(text + " 截止", 12, status, false), 0);
+            ui.add(card, ui.deadlineText(text + " 截止", 12, status, historical(entry), false), 0);
         } else ui.add(card, knownDeadline(entry, "", status,
                 status == Timeline.DeadlineStatus.PAST && !courseAction(entry).isEmpty()), 0);
         ui.add(header, card, 0);
@@ -1496,7 +1496,7 @@ public final class MainActivity extends Activity {
 
     private void inbox(LinearLayout body) {
         expandedOriginals = -1;
-        nearestDeadline = ui.text("", CAPTION_SIZE, ui.colors.muted(), false);
+        nearestDeadline = ui.text("", SUPPORTING_TEXT_SIZE, ui.colors.muted(), false);
         nearestDeadline.setVisibility(View.GONE);
         var summary = ui.row();
         ui.weight(summary, nearestDeadline);
@@ -1807,10 +1807,13 @@ public final class MainActivity extends Activity {
         }
         if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
         branches.values().forEach(items -> items.sort(itemOrder));
-        renderDateStrip(Timeline.days(points, completed.keySet(), today), branches, completed, today);
-        visibleDeadlines = filtered.stream().filter(item -> !item.done() && !item.submitted()).map(this::displayedDeadline)
-                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toList());
+        // The nearest identity must be decided before either the strip or the rows are drawn so the
+        // summary, date tone, and row highlight all describe the same moment in this render.
+        var opened = preferences.recentlyOpened();
+        currentEntryRef = opened == null ? null : opened.ref();
+        activeDeadlines = collectActiveDeadlines(filtered);
         refreshNearestDeadline(now);
+        renderDateStrip(Timeline.days(points, completed.keySet(), today), branches, completed, today);
         filtered.removeIf(item -> item.done() || dayFilter != null && !point(item).day().equals(dayFilter));
         if (filtered.isEmpty()) {
             if (recoveredView != null && !completed.isEmpty()) return;
@@ -1891,11 +1894,59 @@ public final class MainActivity extends Activity {
                 item.general().allDay(), currentDate(item));
     }
 
+    private List<DeadlinePresentation.Entry> collectActiveDeadlines(List<InboxStore.Entry> items) {
+        var entries = new ArrayList<DeadlinePresentation.Entry>();
+        for (var item : items) {
+            if (item.done() || item.submitted() || item.general().status().sourceClosed()) continue;
+            var date = displayedDeadline(item);
+            if (date == null) continue;
+            var ref = store.itemRef(item.id());
+            if (ref != null) entries.add(new DeadlinePresentation.Entry(ref, date));
+        }
+        return entries;
+    }
+
     private void refreshNearestDeadline(long now) {
         if (nearestDeadline == null) return;
-        String summary = DeadlinePresentation.nearest(visibleDeadlines.stream(), now, ZoneId.systemDefault());
+        long previousId = nearestEntry == null ? -1 : nearestEntry.ref().id();
+        LocalDate previousDay = nearestAxisDay;
+        nearestEntry = DeadlinePresentation.nearestItem(activeDeadlines.stream(), now, ZoneId.systemDefault());
+        nearestAxisDay = nearestEntry == null ? null : nearestEntry.deadline().day();
+        String summary = nearestEntry == null ? "" : nearestEntry.summary();
         nearestDeadline.setText(summary);
         nearestDeadline.setVisibility(summary.isEmpty() ? View.GONE : View.VISIBLE);
+        if (previousId != (nearestEntry == null ? -1 : nearestEntry.ref().id())) updateInboxHighlight();
+        if (!java.util.Objects.equals(previousDay, nearestAxisDay)) {
+            for (var marker : dateMarkers) marker.invalidate();
+        }
+    }
+
+    private static boolean historical(InboxStore.Entry item) {
+        return item.done() || item.submitted() || item.general().status().sourceClosed();
+    }
+
+    private boolean currentItem(long id) {
+        return currentEntryRef != null && currentEntryRef.id() == id;
+    }
+
+    private boolean nearestItem(long id) {
+        return nearestEntry != null && nearestEntry.ref().id() == id;
+    }
+
+    private void styleInboxSurface(View container, long id) {
+        boolean current = currentItem(id);
+        boolean nearest = nearestItem(id);
+        int fill = current ? ui.colors.selected() : nearest ? ui.colors.surface() : ui.colors.paper();
+        int stroke = nearest && !current ? ui.colors.edge() : fill;
+        container.setBackground(ui.touchSurface(fill, stroke, BUTTON_RADIUS));
+    }
+
+    private void updateInboxHighlight() {
+        if (timeline == null) return;
+        for (int index = 0; index < timeline.getChildCount(); index++) {
+            var child = timeline.getChildAt(index);
+            if (child.getTag() instanceof Long id) styleInboxSurface(child, id);
+        }
     }
 
     private void refreshDeadlineCard(InboxStore.Entry entry, long now, Timeline.DeadlineStatus status) {
@@ -1905,7 +1956,9 @@ public final class MainActivity extends Activity {
     }
 
     private View knownDeadline(InboxStore.Entry entry, String caption, Timeline.DeadlineStatus status, boolean original) {
-        if (entry.kind() != Intake.Kind.HOMEWORK || displayedDeadline(entry) == null) return ui.deadlineText(caption, 15, status, false);
+        if (entry.kind() != Intake.Kind.HOMEWORK || displayedDeadline(entry) == null) {
+            return ui.deadlineText(caption, 15, status, historical(entry), false);
+        }
         detailDeadlineCard = ui.new DeadlineCard(original);
         refreshDeadlineCard(entry, System.currentTimeMillis(), status);
         return detailDeadlineCard;
@@ -2091,28 +2144,32 @@ public final class MainActivity extends Activity {
             }
         };
         cell.setWillNotDraw(false);
-        var date = new FrameLayout.LayoutParams(-1, ui.dp(44));
-        date.topMargin = ui.dp(axisY - 22);
+        var date = new FrameLayout.LayoutParams(-1, ui.dp(48));
+        date.topMargin = ui.dp(axisY - 24);
         var items = pending.isEmpty() ? completed : pending;
         Timeline.DeadlineStatus tone = null;
         if (!items.isEmpty()) {
             tone = Timeline.DeadlineStatus.PAST;
             for (var item : items) tone = tone.prominentWith(deadlineStatus(item, point(item)));
         }
-        cell.addView(dateNode(day, today, completed, tone), date);
+        boolean toneHistorical = pending.isEmpty() || pending.stream().allMatch(MainActivity::historical);
+        cell.addView(dateNode(day, today, completed, tone, toneHistorical), date);
         if (!completed.isEmpty()) {
             String text = completed.size() == 1 ? ItemActions.state(true, completed.get(0).submitted(),
                     completed.get(0).general().status()) + " · " + title(completed.get(0)) : "已处理 " + completed.size();
             var status = completed.stream().allMatch(item -> deadlineStatus(item, point(item)) == Timeline.DeadlineStatus.COMPLETED)
                     ? Timeline.DeadlineStatus.COMPLETED : Timeline.DeadlineStatus.PAST;
-            TextView trace = ui.deadlineText(text, 10, status, false);
+            TextView trace = ui.deadlineText(text, SUPPORTING_TEXT_SIZE, status, true, false);
             trace.setGravity(Gravity.CENTER_VERTICAL);
+            trace.setIncludeFontPadding(false);
             trace.setSingleLine(true);
             trace.setEllipsize(TextUtils.TruncateAt.END);
-            trace.setTooltipText(text);
-            trace.setFocusable(true);
-            trace.setContentDescription(Timeline.label(day.date(), today) + "，已处理 " + completed.size() + " 项");
-            trace.setOnClickListener(view -> showCompleted(day.date(), today, completed));
+            trace.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            trace.setClickable(false);
+            trace.setLongClickable(false);
+            trace.setFocusable(false);
+            // The label stays a compact visual trace. The 48dp date node above it owns the tap:
+            // completed-only days open the completed list, mixed days offer both lists.
             var size = new FrameLayout.LayoutParams(-1, ui.dp(19));
             size.leftMargin = ui.dp(AXIS_DOT + 5);
             size.rightMargin = ui.dp(4);
@@ -2139,7 +2196,8 @@ public final class MainActivity extends Activity {
     private int addAxisItem(int left, InboxStore.Entry item, int y, int extent, int limit, int rowHeight) {
         var block = ui.column();
         String title = title(item);
-        var text = ui.text(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())), 13, ui.colors.ink(), true);
+        var text = ui.text(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())),
+                ITEM_TITLE_SIZE, ui.colors.ink(), ITEM_TITLE_WEIGHT);
         text.setMaxLines(2);
         text.setIncludeFontPadding(false);
         text.setLineSpacing(0, 1);
@@ -2147,7 +2205,8 @@ public final class MainActivity extends Activity {
         var point = point(item);
         String timing = point.axisCaption(item.kind(), dateUnconfirmed(item),
                 item.changed() || item.general().status() == GeneralItems.Status.RESCHEDULED);
-        var caption = ui.deadlineText(courseTiming(item, timing), 10, deadlineStatus(item, point), false);
+        var caption = ui.deadlineText(courseTiming(item, timing), SUPPORTING_TEXT_SIZE,
+                deadlineStatus(item, point), historical(item), false);
         caption.setSingleLine(true);
         caption.setIncludeFontPadding(false);
         caption.setEllipsize(TextUtils.TruncateAt.END);
@@ -2208,7 +2267,8 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private View dateNode(Timeline.Day day, LocalDate today, List<InboxStore.Entry> completed, Timeline.DeadlineStatus tone) {
+    private View dateNode(Timeline.Day day, LocalDate today, List<InboxStore.Entry> completed,
+                          Timeline.DeadlineStatus tone, boolean toneHistorical) {
         boolean selected = day.date().equals(dayFilter);
         String date = Timeline.label(day.date(), today);
         View marker = new View(this) {
@@ -2221,9 +2281,18 @@ public final class MainActivity extends Activity {
                     canvas.drawRoundRect(x + ui.dp(4), ui.dp(2), getWidth() - ui.dp(3), ui.dp(20), ui.dp(5), ui.dp(5), paint);
                 }
                 boolean current = day.date().equals(today);
+                boolean nearest = day.date().equals(nearestAxisDay);
                 float radius = ui.dp(current || selected ? 5 : day.count() > 0 ? 4 : 3);
                 var status = tone != null ? tone : current || selected ? Timeline.DeadlineStatus.UNDATED : Timeline.DeadlineStatus.PAST;
-                ui.deadlineDot(canvas, paint, x, ui.dp(22), radius, status);
+                ui.deadlineDot(canvas, paint, x, ui.dp(22), radius, status, tone == null || toneHistorical);
+                if (nearest && !selected) {
+                    // A thin ochre ring marks the nearest deadline without disturbing today or the date filter.
+                    paint.setColor(ui.colors.ochre());
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(1, ui.dp(1)));
+                    canvas.drawCircle(x, ui.dp(22), radius + ui.dp(3), paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
                 paint.setTextAlign(Paint.Align.LEFT);
                 paint.setTextSize(axisDateTextSize());
                 paint.setColor(current || selected ? ui.colors.ink() : ui.colors.muted());
@@ -2243,21 +2312,43 @@ public final class MainActivity extends Activity {
             }
         };
         dateMarkers.add(marker);
-        marker.setContentDescription(date + (day.count() > 0 ? "，" + day.count() + " 项" : ""));
+        String summary = date;
+        if (day.count() > 0) summary += "，待处理 " + day.count() + " 项";
+        if (!completed.isEmpty()) summary += "，已处理 " + completed.size() + " 项";
+        marker.setContentDescription(summary);
         marker.setFocusable(day.count() > 0 || !completed.isEmpty());
         marker.setEnabled(day.count() > 0 || !completed.isEmpty());
         marker.setSelected(selected);
         marker.setOnClickListener(view -> {
             if (day.count() == 0) {
                 showCompleted(day.date(), today, completed);
-                return;
+            } else if (!completed.isEmpty()) {
+                showDayChoice(day, today, completed);
+            } else {
+                toggleDayFilter(day.date());
             }
-            dayFilter = day.date().equals(dayFilter) ? null : day.date();
-            itemLimit = 60;
-            renderTimeline();
-            if (timeline != null) ui.reveal(timeline, 0);
         });
         return marker;
+    }
+
+    private void toggleDayFilter(LocalDate date) {
+        dayFilter = date.equals(dayFilter) ? null : date;
+        itemLimit = 60;
+        renderTimeline();
+        if (timeline != null) ui.reveal(timeline, 0);
+    }
+
+    /** A mixed day keeps both lists reachable from the 48dp date node. */
+    private void showDayChoice(Timeline.Day day, LocalDate today, List<InboxStore.Entry> completed) {
+        String[] choices = {"待处理 " + day.count() + " 项", "已处理 " + completed.size() + " 项"};
+        new AlertDialog.Builder(this)
+                .setTitle(Timeline.label(day.date(), today))
+                .setItems(choices, (dialog, which) -> {
+                    if (which == 0) toggleDayFilter(day.date());
+                    else showCompleted(day.date(), today, completed);
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     private View inboxItem(InboxStore.Entry item, Timeline.Point point, LocalDate today) {
@@ -2265,9 +2356,9 @@ public final class MainActivity extends Activity {
         LinearLayout container = ui.column();
         container.setPadding(ui.dp(SPACING_SMALL), ui.dp(10), ui.dp(SPACING_SMALL), ui.dp(10));
         container.setMinimumHeight(ui.dp(60));
-        container.setBackground(ui.touchSurface(ui.colors.paper(), BUTTON_RADIUS));
+        styleInboxSurface(container, item.id());
         String status = dateUnconfirmed(item) ? "待确认" : change;
-        TextView title = ui.text(title(item), BODY_SIZE, ui.colors.ink(), true);
+        TextView title = ui.text(title(item), ITEM_TITLE_SIZE, ui.colors.ink(), ITEM_TITLE_WEIGHT);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         var deadline = deadlineStatus(item, point);
@@ -2284,9 +2375,8 @@ public final class MainActivity extends Activity {
             var stamp = ui.column();
             stamp.setPaddingRelative(ui.dp(9), 0, 0, 0);
             stamp.setGravity(Gravity.END);
-            var time = ui.deadlineText(timing.time(), SECTION_SIZE, deadline, true);
+            var time = ui.deadlineText(timing.time(), ITEM_TITLE_SIZE, deadline, historical(item), true);
             time.setFontFeatureSettings("tnum");
-            if (deadline == Timeline.DeadlineStatus.URGENT) time.setTextColor(ui.colors.urgentText());
             ui.add(stamp, time, 0);
             ui.add(stamp, ui.text(timing.note(), CAPTION_SIZE, ui.colors.muted(), false), 1);
             line.addView(stamp);
@@ -2296,7 +2386,8 @@ public final class MainActivity extends Activity {
             String time = applicationDeadlineConflict(item) ? Timeline.CONFLICTING_DEADLINE : point.scanTime(item.kind(), today, dayFilter == null);
             String caption = time + (status.isEmpty() || status.equals(time) ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
             boolean important = dateUnconfirmed(item) || deadline == Timeline.DeadlineStatus.URGENT;
-            ui.add(container, ui.deadlineText(courseTiming(item, caption), 12, deadline, important), 3);
+            ui.add(container, ui.deadlineText(courseTiming(item, caption), SUPPORTING_TEXT_SIZE,
+                    deadline, historical(item), important), 3);
         }
         container.setFocusable(true);
         container.setTag(item.id());
@@ -2339,7 +2430,7 @@ public final class MainActivity extends Activity {
         openCourseActions = CourseChecks.openActions(getFilesDir().toPath(), System.currentTimeMillis(), ZoneId.systemDefault());
         String courseAction = courseAction(entry);
         boolean originalDeadline = !courseAction.isEmpty() && status == Timeline.DeadlineStatus.PAST;
-        ui.add(body, ui.text(title(entry), PAGE_TITLE_SIZE, ui.colors.ink(), true), 0);
+        ui.add(body, ui.text(title(entry), DETAIL_TITLE_SIZE, ui.colors.ink(), DETAIL_TITLE_WEIGHT), 0);
         String state = completion + (entry.demo() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
         if (!state.isEmpty()) ui.add(body, ui.text(state, 12, ui.colors.muted(), false), 5);
         if (!courseAction.isEmpty()) ui.add(body, ui.text(courseAction, 13, ui.colors.muted(), false), 6);
@@ -2373,11 +2464,15 @@ public final class MainActivity extends Activity {
                 if (found.time() == null) addCorrectionAction(body, entry);
             }
         } else if (!cancelled && !entry.general().status().awaitingDeadline() && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
-            ui.add(body, ui.deadlineText(Timeline.WAITING_FOR_DATE, 13, status, false), 11);
+            ui.add(body, ui.deadlineText(Timeline.WAITING_FOR_DATE, 13, status, historical(entry), false), 11);
             addCorrectionAction(body, entry);
         }
-        if (entry.done() && entry.general().status().awaitingDeadline()) ui.add(body, ui.deadlineText(entry.general().status().label, 13, status, false), 6);
-        if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.deadlineText(Timeline.APP_DEADLINE_CONFLICT, 13, status, false), 6);
+        if (entry.done() && entry.general().status().awaitingDeadline()) {
+            ui.add(body, ui.deadlineText(entry.general().status().label, 13, status, true, false), 6);
+        }
+        if (!cancelled && applicationDeadlineConflict(entry)) {
+            ui.add(body, ui.deadlineText(Timeline.APP_DEADLINE_CONFLICT, 13, status, historical(entry), false), 6);
+        }
         else if (dateUnconfirmed(entry)) ui.add(body, ui.text("原消息的时间或对应事项待确认，请核对下方原文。", 13, ui.colors.muted(), false), 6);
 
         SummaryAnswer answer = null;
@@ -2660,7 +2755,9 @@ public final class MainActivity extends Activity {
             card.setPadding(ui.dp(12), ui.dp(7), ui.dp(8), ui.dp(7));
             var info = ui.column();
             ui.add(info, ui.text(file.name(), 14, ui.colors.ink(), true), 0);
-            if (!file.metadata().isEmpty()) ui.add(info, ui.text(file.metadata(), 11, ui.colors.muted(), false), 2);
+            if (!file.metadata().isEmpty()) {
+                ui.add(info, ui.text(file.metadata(), SUPPORTING_TEXT_SIZE, ui.colors.muted(), false), 2);
+            }
             ui.weight(card, info);
             var fileView = ui.column();
             ui.add(fileView, card, 0);
@@ -2681,7 +2778,7 @@ public final class MainActivity extends Activity {
 
     private void addWorkSection(LinearLayout body, WorkBrief.Section section, String text) {
         if (text.isBlank()) return;
-        var content = ui.text(text, BODY_SIZE, ui.colors.body(), false);
+        var content = ui.text(text, BODY_TEXT_SIZE, ui.colors.body(), false);
         content.setTextIsSelectable(true);
         if (section == WorkBrief.Section.PROMPTS) content.setTag(section);
         else {
@@ -3648,6 +3745,12 @@ public final class MainActivity extends Activity {
     private void previewAppearance(InterfaceStyle.Change change) {
         if (!change.changed()) {
             intakeReply("外观和当前设置相同。", List.of());
+            return;
+        }
+        try {
+            InterfaceStyle.ensureReadable(change.after().palette(Paper.basePalette(this)));
+        } catch (IllegalArgumentException unreadable) {
+            intakeReply(unreadable.getMessage(), List.of());
             return;
         }
         long request = intakeGeneration;

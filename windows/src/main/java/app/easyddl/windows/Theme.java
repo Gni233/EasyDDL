@@ -72,7 +72,7 @@ final class Theme {
     private static Color onAccent, pastCaption;
     private static final BasicStroke DEADLINE_EDGE = new BasicStroke(1f);
     static Color urgentSurface, urgentText;
-    private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
+    private static PaperColors.Palette activePalette = PaperColors.LIGHT;
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_OUTLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
 
     private static app.easyddl.core.InterfaceStyle style = app.easyddl.core.InterfaceStyle.DEFAULT;
@@ -112,6 +112,7 @@ final class Theme {
 
     static void install(PaperColors.Palette palette, app.easyddl.core.InterfaceStyle profile) {
         style = profile;
+        activePalette = palette;
         PAPER = new Color(palette.paper());
         RAIL = new Color(palette.rail());
         SURFACE = new Color(palette.surface());
@@ -136,7 +137,6 @@ final class Theme {
         MAUVE = new Color(palette.mauve());
         DesktopAppearance.installWindowTheme(palette);
         for (var status : Timeline.DeadlineStatus.values()) {
-            DEADLINE_MARKS.put(status, new Color(palette.deadlineMark(status)));
             int outline = palette.deadlineMarkOutline(status);
             DEADLINE_OUTLINES.put(status, outline == 0 ? null : new Color(outline, true));
         }
@@ -183,16 +183,26 @@ final class Theme {
         UIManager.put("OptionPane.noButtonText", "取消");
     }
 
-    static Color deadlineMark(Timeline.DeadlineStatus status) { return DEADLINE_MARKS.get(status); }
+    /** Single-argument marks default to history so a missing flag never paints an old item red. */
+    static Color deadlineMark(Timeline.DeadlineStatus status) { return deadlineMark(status, true); }
+
+    static Color deadlineMark(Timeline.DeadlineStatus status, boolean historical) {
+        return new Color(activePalette.deadlineMark(status, historical));
+    }
 
     static void paintDeadlineMark(Graphics2D graphics, Timeline.DeadlineStatus status, int x, int y, int diameter) {
+        paintDeadlineMark(graphics, status, true, x, y, diameter);
+    }
+
+    static void paintDeadlineMark(Graphics2D graphics, Timeline.DeadlineStatus status, boolean historical,
+                                  int x, int y, int diameter) {
         var g = (Graphics2D) graphics.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
         var outline = DEADLINE_OUTLINES.get(status);
         double inset = outline == null ? 0 : .75;
         var circle = new Ellipse2D.Double(x + inset, y + inset, diameter - 2 * inset, diameter - 2 * inset);
-        g.setColor(deadlineMark(status));
+        g.setColor(deadlineMark(status, historical));
         g.fill(circle);
         if (outline != null) {
             g.setStroke(DEADLINE_EDGE);
@@ -285,8 +295,13 @@ final class Theme {
 
     static final class DeadlineCaption extends JLabel {
         private Timeline.DeadlineStatus status;
+        private boolean historical = true;
 
         DeadlineCaption(String text, int size, boolean bold, Timeline.DeadlineStatus status) {
+            this(text, size, bold, status, true);
+        }
+
+        DeadlineCaption(String text, int size, boolean bold, Timeline.DeadlineStatus status, boolean historical) {
             super(text);
             putClientProperty("html.disable", true);
             setFont(font(size, bold));
@@ -296,15 +311,24 @@ final class Theme {
                 @Override public int getIconHeight() { return 7; }
 
                 @Override public void paintIcon(Component component, Graphics canvas, int x, int y) {
-                    paintDeadlineMark((Graphics2D) canvas, DeadlineCaption.this.status, x, y, getIconWidth());
+                    paintDeadlineMark((Graphics2D) canvas, DeadlineCaption.this.status,
+                            DeadlineCaption.this.historical, x, y, getIconWidth());
                 }
             });
-            color(status);
+            color(status, historical);
         }
 
         void color(Timeline.DeadlineStatus status) {
+            color(status, historical);
+        }
+
+        void color(Timeline.DeadlineStatus status, boolean historical) {
             this.status = status;
-            setForeground(status == Timeline.DeadlineStatus.PAST ? pastCaption : MUTED);
+            this.historical = historical;
+            // Keep ordinary captions quiet; only an open overdue or soon deadline is red.
+            setForeground((status == Timeline.DeadlineStatus.URGENT
+                    || status == Timeline.DeadlineStatus.PAST && !historical) ? urgentText
+                    : status == Timeline.DeadlineStatus.PAST ? pastCaption : MUTED);
             repaint();
         }
     }
@@ -337,7 +361,11 @@ final class Theme {
         }
 
         void refresh(DeadlinePresentation.Card card, Timeline.DeadlineStatus status) {
-            heading.color(status);
+            refresh(card, status, true);
+        }
+
+        void refresh(DeadlinePresentation.Card card, Timeline.DeadlineStatus status, boolean historical) {
+            heading.color(status, historical);
             time.setText(card.time());
             remaining.setText(card.remaining());
             warning.setVisible(!card.remaining().isEmpty());

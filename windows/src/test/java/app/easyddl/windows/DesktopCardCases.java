@@ -1,8 +1,6 @@
 package app.easyddl.windows;
 
 import app.easyddl.core.AgendaSelection;
-import app.easyddl.core.AgendaStatus;
-import app.easyddl.core.DeadlineEdit;
 import app.easyddl.core.GeneralItems;
 import app.easyddl.core.HomeworkDates;
 import app.easyddl.core.Intake;
@@ -16,7 +14,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 
-/** One-time card discovery state and per-item completion stale checks. */
+/** One-time card discovery state, detail/arrow routing and next-item fill. */
 public final class DesktopCardCases {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
@@ -24,9 +22,9 @@ public final class DesktopCardCases {
         var root = Files.createTempDirectory("desktop-card-cases-");
         discoveryPreferences(root);
         discoveryEligibility();
-        completionStaleChecks(root);
+        arrowSubmissionRouting();
         nextThreeFillsAfterCompletion();
-        System.out.println("PASS desktop card discovery preferences, one-time eligibility, stale completion and next-item fill");
+        System.out.println("PASS desktop card discovery preferences, one-time eligibility, arrow submission routing and next-item fill");
     }
 
     private static void discoveryPreferences(Path root) throws Exception {
@@ -79,40 +77,21 @@ public final class DesktopCardCases {
                 "the first real eligible deadline can recommend the card once");
     }
 
-    private static void completionStaleChecks(Path root) throws Exception {
-        Path directory = Files.createDirectory(root.resolve("inbox"));
-        var inbox = new DesktopInbox(directory.resolve("inbox.properties"), ZONE);
-        long now = System.currentTimeMillis();
-
-        var first = inbox.capture(new DesktopInbox.Input(DesktopInbox.Channel.WECHAT, "实验群",
-                "实验作业\n请提交实验报告。", now, Intake.Kind.HOMEWORK, false, "card-first"));
-        check(first.id() > 0, "capture a real item for completion");
-        var firstRef = inbox.itemRef(first.id());
-        var firstTarget = inbox.statusTarget(firstRef);
-        check(firstTarget != null && !firstTarget.done(), "read the live status target before confirming");
-
-        var retitled = new AgendaStatus.Target(firstTarget.ref(), firstTarget.kind(), firstTarget.title() + "（改）",
-                firstTarget.done(), firstTarget.completedAt(), firstTarget.updated(), firstTarget.due(), firstTarget.sample());
-        check(!retitled.equals(firstTarget), "a title change makes the confirmation snapshot stale");
-
-        var complete = new AgendaStatus(true, firstTarget.kind());
-        check(inbox.applyStatus(List.of(firstTarget), complete), "confirming the current target marks the item handled");
-        check(inbox.item(first.id()).done(), "the item is handled after the write");
-        check(!inbox.applyStatus(List.of(firstTarget), complete), "a second confirm rejects the now-stale status");
-
-        var second = inbox.capture(new DesktopInbox.Input(DesktopInbox.Channel.WECHAT, "实验群",
-                "第二次作业\n请按时提交。", now + 1_000, Intake.Kind.HOMEWORK, false, "card-second"));
-        var secondRef = inbox.itemRef(second.id());
-        var staleDeadline = inbox.statusTarget(secondRef);
-        var deadline = inbox.deadlineTarget(secondRef);
-        check(staleDeadline != null && deadline != null, "read both live targets before a reschedule");
-        long rescheduled = LocalDate.now(ZONE).plusDays(6).atTime(21, 0).atZone(ZONE).toInstant().toEpochMilli();
-        check(inbox.applyDeadline(deadline, new DeadlineEdit(LocalDate.now(ZONE).plusDays(6), rescheduled)),
-                "a background reschedule succeeds");
-        var rescheduledEdit = new AgendaStatus(true, staleDeadline.kind());
-        check(!inbox.applyStatus(List.of(staleDeadline), rescheduledEdit),
-                "completion rejects a target whose deadline changed after it was read");
-        check(!inbox.item(second.id()).done(), "a stale completion never marks the item handled");
+    private static void arrowSubmissionRouting() {
+        check(DesktopDeadlineCard.submissionAvailable(true, false, false, false, "https://example.test/work/1"),
+                "an arrow submits a live item that still has a link");
+        check(!DesktopDeadlineCard.submissionAvailable(false, false, false, false, "https://example.test/work/1"),
+                "a stale or removed ref falls back to details");
+        check(!DesktopDeadlineCard.submissionAvailable(true, false, false, false, null),
+                "an item without a link falls back to details");
+        check(!DesktopDeadlineCard.submissionAvailable(true, false, false, false, "  "),
+                "a blank link also falls back to details");
+        check(!DesktopDeadlineCard.submissionAvailable(true, true, false, false, "https://example.test/work/1"),
+                "an already handled item falls back to details");
+        check(!DesktopDeadlineCard.submissionAvailable(true, false, true, false, "https://example.test/work/1"),
+                "a submitted item falls back to details");
+        check(!DesktopDeadlineCard.submissionAvailable(true, false, false, true, "https://example.test/work/1"),
+                "a source-closed item falls back to details");
     }
 
     private static void nextThreeFillsAfterCompletion() {

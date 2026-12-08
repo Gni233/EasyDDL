@@ -207,8 +207,11 @@ public final class Workbench {
     private AgentSession agentSession;
     private int agentConfigurationRevision;
     private final JLabel status = label("", 12, MUTED, false);
-    private final JLabel nearestDeadline = label("", 13, MUTED, false);
-    private List<HomeworkDates.Date> visibleDeadlines = List.of();
+    private final JLabel nearestDeadline = label("", SUPPORTING_TEXT_SIZE, MUTED, false);
+    private List<DeadlinePresentation.Entry> deadlineEntries = List.of();
+    private long nearestDeadlineRef = -1;
+    private LocalDate selectedAxisDay;
+    private LocalDate nearestAxisDay;
     private final JTextArea summary = SettingsView.status("");
     private final JLabel learnedStatus = label("", 13, MUTED, false);
     private final JTextArea notificationState = SettingsView.status("系统通知已暂停");
@@ -277,6 +280,9 @@ public final class Workbench {
     private boolean rapidDatePulse;
     private long datePulseStart;
     private final Timer datePulse = new Timer(15, event -> tickDatePulse());
+    private final Timer axisReveal = new Timer(15, event -> tickAxisReveal());
+    private int axisRevealFrom, axisRevealTo;
+    private long axisRevealStarted;
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final Map<JComponent, List<Item>> axisDeadlineColors = new HashMap<>();
     private final List<DeadlineCaption> detailDeadlineColors = new ArrayList<>();
@@ -377,8 +383,8 @@ public final class Workbench {
         this.zone = zone;
         this.chaoxing = new ChaoxingConnect(zone);
         this.desktopDeadlineCard = new DesktopDeadlineCard(frame, inbox.directory(),
-                this::desktopCardEntries, this::openDesktopCardItem, this::desktopCardCompletionTarget,
-                this::completeDesktopCardItem, this::updateDesktopCardSettings);
+                this::desktopCardEntries, this::openDesktopCardItem, this::openDesktopCardSubmission,
+                this::updateDesktopCardSettings);
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
         refreshCourseOpenActions(System.currentTimeMillis());
         build();
@@ -590,7 +596,8 @@ public final class Workbench {
         } catch (IOException unavailable) {
             // Keep the explanation useful now and retry the marker on the next close.
         }
-        notice("EasyDDL 仍在运行", "关闭窗口后，卡片和提醒仍会按当前设置运行");
+        // One-time background hint belongs to the system tray, not the persistent Agenda status line.
+        trayNotice("EasyDDL 仍在运行", "关闭窗口后，卡片和提醒仍会按当前设置运行");
     }
 
     private JComponent onboardingPage() {
@@ -603,8 +610,9 @@ public final class Workbench {
         card.setOpaque(false);
         card.setBorder(BorderFactory.createEmptyBorder(SPACING_LARGE + 8, SPACING_LARGE + 12,
                 SPACING_LARGE + 8, SPACING_LARGE + 12));
-        add(card, label("把作业和截止日期放在一起", PAGE_TITLE_SIZE, INK, true), SPACING_SMALL);
-        add(card, label("先用一种方式添加，其他来源以后随时设置。", BODY_SIZE, BODY, false), SPACING_LARGE);
+        add(card, label("作业截止，集中查看", PAGE_TITLE_SIZE, INK, true), SPACING_SMALL);
+        add(card, label("从课程平台、粘贴内容或群通知汇入；到期会在桌面卡片和系统通知里提醒。",
+                BODY_SIZE, BODY, false), SPACING_LARGE);
         add(card, button("连接课程平台", true,
                 event -> completeOnboarding(() -> addCourseHomework(IntakeConnections.Course.CHOOSE))), SPACING_SMALL);
         add(card, button("粘贴文字或链接", false, event -> completeOnboarding(this::importText)), SPACING_SMALL);
@@ -978,34 +986,35 @@ public final class Workbench {
         if (!saved) status.setText("无法保存桌面卡片设置。");
     }
 
-    /** Snapshot before the confirmation so a background change during the dialog is rejected. */
-    private AgendaStatus.Target desktopCardCompletionTarget(AgendaSelection.Ref ref) {
-        return ref == null ? null : inbox.statusTarget(ref);
-    }
-
-    /** Applies the per-item stale check used by the agenda, then refreshes card and visible main window. */
-    private String completeDesktopCardItem(AgendaStatus.Target target) {
-        if (target == null || target.done()) {
-            refreshAfterDesktopCardChange();
-            return "这条事项已更新或移除，已重新读取。";
+    /** Card arrow: open the same submission route as the detail primary action, else fall back to details. */
+    private void openDesktopCardSubmission(AgendaSelection.Ref ref) {
+        var item = ref == null ? null : inbox.rememberedItem(ref);
+        if (item == null) {
+            openDesktopCardItem(ref);
+            status.setText("这条事项已移除或发生变化，已重新打开事项页。");
+            return;
         }
-        try {
-            if (!inbox.applyStatus(List.of(target), new AgendaStatus(true, target.kind()))) {
-                refreshAfterDesktopCardChange();
-                return "事项已在其他位置更新，已重新读取。";
-            }
-        } catch (IOException failure) {
-            return "暂时无法保存处理状态，事项未改变。";
+        if (!DesktopDeadlineCard.submissionAvailable(true, item.done(), item.submitted(),
+                item.general().status().sourceClosed(), item.link())) {
+            openDesktopCardItem(ref);
+            status.setText(item.done() || item.submitted() || item.general().status().sourceClosed()
+                    ? "这条事项已处理或关闭，已打开详情。"
+                    : "这条事项没有可用的提交入口，已打开详情。");
+            return;
         }
-        dayFilter = null;
-        refreshAfterDesktopCardChange();
-        status.setText("已处理 1 项");
-        return null;
-    }
-
-    private void refreshAfterDesktopCardChange() {
-        if (frame.isVisible()) render(-1);
-        else desktopDeadlineCard.refresh();
+        openDesktopCardItem(ref);
+        var current = inbox.item(item.id());
+        if (current == null) {
+            status.setText("这条事项已更新或移除，已在详情中重新读取。");
+            return;
+        }
+        if (!DesktopDeadlineCard.submissionAvailable(true, current.done(), current.submitted(),
+                current.general().status().sourceClosed(), current.link())) {
+            status.setText("这条事项已更新，没有可用的提交入口，已在详情中显示。");
+            return;
+        }
+        if (selected != current.id()) return;
+        openItemLink(current);
     }
 
     private void showModelUsage(Window owner) {
@@ -1120,7 +1129,14 @@ public final class Workbench {
         nearestDeadline.setVisible(false);
         add(context, nearestDeadline, 0);
         status.setVisible(!status.getText().isBlank());
-        status.addPropertyChangeListener("text", event -> status.setVisible(!status.getText().isBlank()));
+        status.addPropertyChangeListener("text", event -> {
+            // A stale urgent/success tint must not leak onto an unrelated later status line.
+            var previous = status.getForeground();
+            if (previous != null && (previous.equals(GREEN) || previous.equals(urgentText))) {
+                status.setForeground(MUTED);
+            }
+            status.setVisible(!status.getText().isBlank());
+        });
         add(context, status, 0);
         top.add(context, BorderLayout.CENTER);
         JPanel actions = inboxActions;
@@ -1237,7 +1253,7 @@ public final class Workbench {
                 selected = next;
                 if (item != null) rememberOpened(item.id());
                 detail();
-                dateStrip.repaint();
+                syncAxisFocus();
             }
         });
         var rowPointer = new MouseAdapter() {
@@ -1308,7 +1324,7 @@ public final class Workbench {
         if (!style.listFirst()) ratio = 1 - ratio;
         if (style.panes().equals(InterfaceStyle.DEFAULT.panes()) && style.listShare() == InterfaceStyle.DEFAULT.listShare()) {
             split.setResizeWeight(.33);
-            split.setDividerLocation(284);
+            split.setDividerLocation(AgendaLayout.DEFAULT_DIVIDER);
         } else {
             split.setResizeWeight(ratio);
             double initial = ratio;
@@ -1319,8 +1335,29 @@ public final class Workbench {
                 }
             });
         }
-        page.add(split);
+        page.add(new AgendaWorkspace(split));
         return page;
+    }
+
+    /** Keeps the agenda panes readable instead of stretching them across an ultra-wide window. */
+    private static final class AgendaWorkspace extends JPanel {
+        private final JComponent content;
+
+        AgendaWorkspace(JComponent content) {
+            super(null);
+            this.content = content;
+            setOpaque(true);
+            setBackground(PAPER);
+            add(content);
+        }
+
+        @Override public void doLayout() {
+            int width = AgendaLayout.workspaceWidth(getWidth());
+            content.setBounds(AgendaLayout.centeredInset(getWidth()), 0, width, getHeight());
+        }
+
+        @Override public Dimension getPreferredSize() { return content.getPreferredSize(); }
+        @Override public Dimension getMinimumSize() { return content.getMinimumSize(); }
     }
 
     private void render(long preferred) {
@@ -1341,7 +1378,12 @@ public final class Workbench {
                 .sorted(java.util.Comparator.comparing((Item item) -> display(item).priority())
                         .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
                         .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))).toList();
-        visibleDeadlines = pending.stream().filter(item -> !item.submitted()).map(this::displayedDeadline)
+        deadlineEntries = pending.stream().filter(item -> !item.submitted())
+                .map(item -> {
+                    var deadline = displayedDeadline(item);
+                    return deadline == null ? null
+                            : new DeadlinePresentation.Entry(inbox.itemRef(item.id()), deadline);
+                })
                 .filter(java.util.Objects::nonNull).toList();
         refreshNearestDeadline(now);
         renderDates(pending, filtered.stream().filter(Item::done).toList());
@@ -1365,6 +1407,7 @@ public final class Workbench {
         if (reviewing == null && !outsideSelectedDay) axisSelected = -1;
         if (reviewing != null || outsideSelectedDay) {
             list.setSelectedIndex(index);
+            revealRow(index);
             selected = wanted;
         } else if (filtered.stream().anyMatch(item -> item.done() && item.id() == preferred)) {
             list.clearSelection();
@@ -1374,10 +1417,11 @@ public final class Workbench {
         } else {
             index = Math.max(0, index);
             list.setSelectedIndex(index);
-            list.ensureIndexIsVisible(index);
+            revealRow(index);
             selected = visible.get(index).id();
         }
         rendering = false;
+        syncAxisFocus();
         renderUpdateCount();
         renderQueryReturn();
         summary.setText(describe(inbox.rule(), false));
@@ -1386,6 +1430,43 @@ public final class Workbench {
         desktopDeadlineCard.refresh();
         maybeRecommendDesktopCard();
         for (var refresh : List.copyOf(itemAnswerUpdates)) refresh.run();
+    }
+
+    /**
+     * Reveals an auto-selected row inside the part of the viewport that the floating dock does not
+     * cover. A row already clear of the dock keeps the user's current scroll position.
+     */
+    private void revealRow(int index) {
+        if (index < 0) return;
+        var viewport = list.getParent() instanceof javax.swing.JViewport candidate ? candidate : null;
+        var row = list.getCellBounds(index, index);
+        var extent = viewport == null ? null : viewport.getExtentSize();
+        if (viewport == null || row == null || extent.width <= 0 || extent.height <= 0) {
+            list.ensureIndexIsVisible(index);
+            return;
+        }
+        var safe = viewport.getViewRect();
+        int covered = listDockCoverage(viewport);
+        if (covered > 0) safe.height = Math.max(1, safe.height - covered - AgendaLayout.NAV_DOCK_GAP);
+        int delta = AgendaLayout.scrollDeltaToClear(row, safe);
+        if (delta == 0) return;
+        int maximum = Math.max(0, viewport.getViewSize().height - extent.height);
+        int y = Math.max(0, Math.min(maximum, viewport.getViewPosition().y + delta));
+        if (y != viewport.getViewPosition().y) {
+            viewport.setViewPosition(new Point(viewport.getViewPosition().x, y));
+        }
+    }
+
+    /** Actual painted dock area where it crosses the list viewport; zero when they do not meet. */
+    private int listDockCoverage(javax.swing.JViewport viewport) {
+        if (!list.isShowing() || !navigation.isShowing()) return 0;
+        var area = navigation.surfaceArea();
+        if (area == null || area.isEmpty()) return 0;
+        var origin = SwingUtilities.convertPoint(navigation, 0, 0, viewport);
+        area.translate(origin.x, origin.y);
+        area.grow(2, 2);
+        var visible = new Rectangle(0, 0, viewport.getWidth(), viewport.getHeight());
+        return Math.min(AgendaLayout.dockOcclusion(visible, area), WorkbenchPages.SCROLL_CLEARANCE);
     }
 
     private List<WidgetAgenda.Row> desktopCardEntries() {
@@ -1420,7 +1501,8 @@ public final class Workbench {
 
     private boolean showRecovered(List<AgendaSelection.Ref> refs) {
         var selection = new AgendaSelection(refs);
-        if (selection.targets(inbox::rememberedItem, Item::id).isEmpty()) return false;
+        var targets = selection.targets(inbox::rememberedItem, Item::id);
+        if (targets.isEmpty()) return false;
         var previous = recoveredView != null ? recoveredView.previous() : updateReview == null ? agendaPosition() : updateReview.previous();
         updateReview = null;
         recoveredView = new RecoveredView(selection, previous);
@@ -1429,6 +1511,9 @@ public final class Workbench {
         previousDays = List.of();
         showAgendaPage();
         render(-1);
+        var spans = targets.stream().map(item -> new TimelineFocus.Span(item.id(), point(item).day())).toList();
+        var reveal = TimelineFocus.dayFor(spans, targets.getFirst().id());
+        SwingUtilities.invokeLater(() -> revealTimelineDay(reveal));
         return true;
     }
 
@@ -1698,9 +1783,27 @@ public final class Workbench {
     }
 
     private void refreshNearestDeadline(long now) {
-        String summary = DeadlinePresentation.nearest(visibleDeadlines.stream(), now, zone);
-        nearestDeadline.setText(summary);
-        nearestDeadline.setVisible(!summary.isEmpty());
+        var nearest = DeadlinePresentation.nearestItem(deadlineEntries.stream(), now, zone);
+        nearestDeadline.setText(nearest == null ? "" : nearest.summary());
+        nearestDeadline.setVisible(nearest != null);
+        long ref = nearest == null ? -1 : nearest.ref().id();
+        if (ref == nearestDeadlineRef) return;
+        nearestDeadlineRef = ref;
+        nearestAxisDay = axisDay(ref);
+        if (dateStrip != null) dateStrip.repaint();
+    }
+
+    /** Keeps the axis emphasis tied to item ids even when the list reorders around them. */
+    private void syncAxisFocus() {
+        selectedAxisDay = axisDay(selected);
+        nearestAxisDay = axisDay(nearestDeadlineRef);
+        if (dateStrip != null) dateStrip.repaint();
+    }
+
+    private LocalDate axisDay(long id) {
+        if (id <= 0) return null;
+        var item = inbox.item(id);
+        return item == null ? null : point(item).day();
     }
 
     private static boolean dateUnconfirmed(Item item) { return item.attention() && item.correctedDeadline() == null; }
@@ -1751,11 +1854,18 @@ public final class Workbench {
         for (Item item : items) {
             state = state.prominentWith(deadlineStatus(item, point(item), now));
         }
-        if (component instanceof DeadlineCaption caption) caption.color(state);
+        boolean historical = items.stream().allMatch(this::historical);
+        if (component instanceof DeadlineCaption caption) caption.color(state, historical);
         if (component instanceof DateNode date) {
             date.tone = state;
+            date.historical = historical;
             date.repaint();
         }
+    }
+
+    /** Completed, submitted and source-closed items keep quiet marks even after their due time. */
+    private boolean historical(Item item) {
+        return item.done() || item.submitted() || item.general().status().sourceClosed();
     }
 
     private void setAxisDeadlineColor(JComponent control, List<Item> items) {
@@ -1764,7 +1874,8 @@ public final class Workbench {
     }
 
     private JLabel detailDeadlineCaption(String text, int size, boolean bold, Item item) {
-        var caption = new DeadlineCaption(text, size, bold, deadlineStatus(item, point(item), System.currentTimeMillis()));
+        var caption = new DeadlineCaption(text, size, bold,
+                deadlineStatus(item, point(item), System.currentTimeMillis()), historical(item));
         detailDeadlineColors.add(caption);
         return caption;
     }
@@ -1775,7 +1886,8 @@ public final class Workbench {
         var shown = inbox.item(selected);
         if (shown != null) {
             var state = deadlineStatus(shown, point(shown), now);
-            detailDeadlineColors.forEach(label -> label.color(state));
+            boolean historical = historical(shown);
+            detailDeadlineColors.forEach(label -> label.color(state, historical));
             if (detailDeadlineCard != null) refreshDeadlineCard(shown, now, state);
         }
         list.repaint();
@@ -1786,7 +1898,7 @@ public final class Workbench {
         if (date == null) return;
         var card = DeadlinePresentation.card(date, now, zone, state == Timeline.DeadlineStatus.URGENT);
         if (date.time() == null) card = new DeadlinePresentation.Card(card.time() + " · " + Timeline.TIME_PENDING, "");
-        detailDeadlineCard.refresh(card, state);
+        detailDeadlineCard.refresh(card, state, historical(item));
     }
 
     private JComponent knownDeadline(Item item, String caption, boolean original) {
@@ -2042,8 +2154,55 @@ public final class Workbench {
         var viewport = (javax.swing.JViewport) list.getParent();
         var position = viewport.getViewPosition();
         axisSelected = item.id();
+        var day = point(item).day();
         openDetails(item.id());
         restoreViewport(viewport, position);
+        // Reveal only after the rebuilt axis has settled, and only for a day that still has a slot.
+        SwingUtilities.invokeLater(() -> revealTimelineDay(day));
+    }
+
+    /** Pans to a stable day without inventing a position when the day is absent from the axis. */
+    private void revealTimelineDay(LocalDate day) {
+        if (day == null || dateLayout == null || dateScroll == null) return;
+        Timeline.Slot target = null;
+        for (var slot : dateLayout.slots()) {
+            if (slot.day().date().equals(day)) {
+                target = slot;
+                break;
+            }
+        }
+        if (target == null) return;
+        var viewport = dateScroll.getViewport();
+        int width = viewport.getWidth();
+        if (width <= 0) return;
+        int left = target.left();
+        int right = left + DateCell.WIDTH;
+        int position = viewport.getViewPosition().x;
+        int margin = Math.max(8, DateCell.WIDTH / 2);
+        if (left >= position + margin && right <= position + width - margin) return;
+        var bar = dateScroll.getHorizontalScrollBar();
+        int maximum = Math.max(0, bar.getMaximum() - bar.getVisibleAmount());
+        int destination = Math.max(0, Math.min(maximum, left + DateCell.WIDTH / 2 - width / 2));
+        axisReveal.stop();
+        if (!motionEnabled()) {
+            bar.setValue(destination);
+            return;
+        }
+        axisRevealFrom = position;
+        axisRevealTo = destination;
+        axisRevealStarted = System.nanoTime();
+        axisReveal.start();
+    }
+
+    private void tickAxisReveal() {
+        if (dateScroll == null || !dateScroll.isShowing()) {
+            axisReveal.stop();
+            return;
+        }
+        float elapsed = Math.min(1f, (System.nanoTime() - axisRevealStarted) / (float) (MOTION_MILLIS * 1_000_000L));
+        int value = axisRevealFrom + Math.round((axisRevealTo - axisRevealFrom) * (float) revealProgress(elapsed));
+        dateScroll.getHorizontalScrollBar().setValue(value);
+        if (elapsed >= 1f) axisReveal.stop();
     }
 
     private void rememberOpened(long id) {
@@ -2085,6 +2244,7 @@ public final class Workbench {
         var marker = point(item);
         long now = System.currentTimeMillis();
         var stateColor = deadlineStatus(item, marker, now);
+        boolean historical = historical(item);
         boolean compact = list.getWidth() > 0 && list.getWidth() < 222;
         JPanel row = new JPanel(new BorderLayout(SPACING_MEDIUM, 0)) {
             @Override protected void paintComponent(Graphics canvas) {
@@ -2110,8 +2270,8 @@ public final class Workbench {
         String fullTitle = title(item);
         String change = item.amended() ? "已改期" : item.general().status().label;
         String state = dateUnconfirmed(item) ? "待确认" : change;
-        if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, 11, MUTED, true), 0);
-        add(meta, ellipsisLabel(fullTitle, SECTION_SIZE, on ? INK : BODY, on), 2);
+        if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, SUPPORTING_TEXT_SIZE, MUTED, true), 0);
+        add(meta, ellipsisLabel(fullTitle, ITEM_TITLE_SIZE, on ? INK : BODY, true), 2);
         var deadline = displayedDeadline(item);
         if (deadline != null) {
             var timing = DeadlinePresentation.row(deadline, now, zone, stateColor == Timeline.DeadlineStatus.URGENT);
@@ -2122,8 +2282,7 @@ public final class Workbench {
             String timingText = noteText.isBlank() ? timeText : timeText + " · " + noteText;
             row.setToolTipText("事项 " + fullTitle + " · " + timingText + (support.isEmpty() ? "" : " · " + support));
             if (compact) {
-                var caption = new DeadlineCaption(timingText, CAPTION_SIZE, false, stateColor);
-                if (stateColor == Timeline.DeadlineStatus.URGENT) caption.setForeground(urgentText);
+                var caption = new DeadlineCaption(timingText, CAPTION_SIZE, false, stateColor, historical);
                 add(meta, caption, 0);
                 row.add(meta);
                 return row;
@@ -2131,8 +2290,9 @@ public final class Workbench {
             if (!support.isEmpty()) add(meta, label(support, CAPTION_SIZE, MUTED, false), 0);
             var stamp = column(PAPER);
             stamp.setOpaque(false);
-            var time = new DeadlineCaption(timeText, SECTION_SIZE, true, stateColor);
-            time.setForeground(stateColor == Timeline.DeadlineStatus.URGENT ? Theme.urgentText : INK);
+            var time = new DeadlineCaption(timeText, SECTION_SIZE, true, stateColor, historical);
+            time.setForeground((stateColor == Timeline.DeadlineStatus.URGENT
+                    || stateColor == Timeline.DeadlineStatus.PAST && !historical) ? Theme.urgentText : INK);
             time.setHorizontalAlignment(JLabel.RIGHT);
             var note = label(noteText, CAPTION_SIZE, MUTED, false);
             note.setHorizontalAlignment(JLabel.RIGHT);
@@ -2147,7 +2307,7 @@ public final class Workbench {
                 : marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
         row.setToolTipText("事项 " + fullTitle + " · " + withCourseOpenAction(item, caption));
-        add(meta, new DeadlineCaption(withCourseOpenAction(item, caption), 12, false, stateColor), 0);
+        add(meta, new DeadlineCaption(withCourseOpenAction(item, caption), 12, false, stateColor, historical), 0);
         row.add(meta);
         return row;
     }
@@ -2305,7 +2465,8 @@ public final class Workbench {
         var style = Theme.style();
         int width = details.getWidth();
         int padding = style.gap(Math.clamp(width / 14, SPACING_LARGE, 28));
-        return Math.max(padding, (width - style.readingWidth(width) + 1) / 2);
+        int reading = AgendaLayout.readingWidth(width, style.width());
+        return Math.max(padding, (width - reading + 1) / 2);
     }
 
     private int detailWidth() { return details.getWidth() - 2 * detailPadding(); }
@@ -2319,7 +2480,9 @@ public final class Workbench {
             int rowWidth = Math.min(Math.max(0, details.getWidth() - 2 * side), 158);
             int dockCenter = navigation.getWidth() / 2;
             int dockRadius = Math.min(dockCenter, 139);
-            if (left < dockCenter + dockRadius && left + rowWidth > dockCenter - dockRadius) bottom = 62;
+            if (left < dockCenter + dockRadius && left + rowWidth > dockCenter - dockRadius) {
+                bottom = AgendaLayout.NAV_DETAIL_BOTTOM;
+            }
         }
         var prior = pane.getInsets();
         if (prior.left != side || prior.bottom != bottom) {
@@ -2972,7 +3135,14 @@ public final class Workbench {
 
     private void previewAppearance(InterfaceStyle.Change change) {
         var submission = pageSubmission;
-        var preview = new AppearancePreview(change.after(), DesktopAppearance.read(inbox.directory()).palette());
+        var base = DesktopAppearance.read(inbox.directory()).palette();
+        try {
+            InterfaceStyle.ensureReadable(change.after().palette(base));
+        } catch (IllegalArgumentException unreadable) {
+            intakePage.answer(unreadable.getMessage());
+            return;
+        }
+        var preview = new AppearancePreview(change.after(), base);
         intakePage.answer(change.preview(), preview, List.of(new IntakePage.Shortcut("应用外观", () -> {
             if (submission == null || !intakePage.current(submission)) return;
             try {
@@ -8429,8 +8599,10 @@ public final class Workbench {
         refreshDeadlineColors(now);
         apply(() -> {
             var due = inbox.dueReminders(now);
-            for (Item item : due) notice(item.kind() == Kind.SCHEDULE ? "日程即将开始" : item.kind() == Kind.OTHER ? "事项时间将至" : "即将截止",
-                    title(item) + " · " + date(item.remindedFor()));
+            for (Item item : due) {
+                deliverReminder(reminderNotice(item.kind(), title(item), date(item.remindedFor())),
+                        this::trayNotice);
+            }
         });
     }
 
@@ -8516,10 +8688,35 @@ public final class Workbench {
         }
     }
 
+    record ReminderNotice(String title, String message) {}
+
+    static ReminderNotice reminderNotice(Kind kind, String itemTitle, String stamp) {
+        String title = kind == Kind.SCHEDULE ? "日程即将开始"
+                : kind == Kind.OTHER ? "事项时间将至" : "即将截止";
+        return new ReminderNotice(title, itemTitle + " · " + stamp);
+    }
+
+    /** Deadline reminders carry tray content only; there is deliberately no inline status field. */
+    static void deliverReminder(ReminderNotice notice, java.util.function.BiConsumer<String, String> trayNotice) {
+        trayNotice.accept(trayTitle(notice.title()), notice.message());
+    }
+
+    static String trayTitle(String title) {
+        return "EasyDDL · " + title;
+    }
+
     private void notice(String title, String message) {
+        notice(title, message, BODY);
+    }
+
+    private void notice(String title, String message, Color color) {
         status.setText(title + " · " + message);
-        status.setForeground(GREEN);
-        if (tray != null) tray.displayMessage("EasyDDL · " + title, message, TrayIcon.MessageType.INFO);
+        status.setForeground(color);
+        trayNotice(title, message);
+    }
+
+    private void trayNotice(String title, String message) {
+        if (tray != null) tray.displayMessage(trayTitle(title), message, TrayIcon.MessageType.INFO);
     }
 
     private void shutdown() {
@@ -8681,7 +8878,7 @@ public final class Workbench {
                 JButton trace = new JButton(text);
                 trace.putClientProperty("html.disable", true);
                 trace.setForeground(MUTED);
-                trace.setFont(font(11, false));
+                trace.setFont(font(SUPPORTING_TEXT_SIZE, false));
                 trace.setContentAreaFilled(false);
                 trace.setBorder(BorderFactory.createEmptyBorder());
                 trace.setHorizontalAlignment(JButton.LEFT);
@@ -8739,7 +8936,7 @@ public final class Workbench {
         String title = title(item);
         preview.add(label(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())),
                 13, INK, selected == item.id()));
-        var caption = new DeadlineCaption(timing, 11, false, Timeline.DeadlineStatus.UNDATED);
+        var caption = new DeadlineCaption(timing, SUPPORTING_TEXT_SIZE, false, Timeline.DeadlineStatus.UNDATED);
         setAxisDeadlineColor(caption, List.of(item));
         preview.add(caption);
         preview.getAccessibleContext().setAccessibleName("打开事项 " + title + "，" + timing);
@@ -8805,7 +9002,11 @@ public final class Workbench {
     private final class DateNode extends JButton {
         private final Timeline.Day day;
         private final String label;
+        private final Timer focusFade = new Timer(15, event -> tickFocus());
         private Timeline.DeadlineStatus tone;
+        private boolean historical = true;
+        private float focusGlow;
+        private long focusStarted;
 
         DateNode(Timeline.Day day, LocalDate today, List<Item> completed) {
             this.day = day;
@@ -8832,6 +9033,20 @@ public final class Workbench {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             int x = DateCell.DOT_X;
             boolean active = day.date().equals(dayFilter);
+            boolean focused = day.date().equals(selectedAxisDay);
+            boolean nearest = day.date().equals(nearestAxisDay);
+            if (focused) {
+                if (!motionEnabled()) {
+                    focusGlow = 1;
+                    focusFade.stop();
+                } else if (focusGlow < 1 && !focusFade.isRunning()) {
+                    focusStarted = System.nanoTime();
+                    focusFade.start();
+                }
+            } else {
+                focusGlow = 0;
+                focusFade.stop();
+            }
             if (active || getModel().isRollover() || hasFocus()) {
                 g.setColor(active ? SELECTED : RAIL);
                 g.fillRoundRect(x + 5, 3, getWidth() - x - 9, 17, 6, 6);
@@ -8841,19 +9056,46 @@ public final class Workbench {
             if (tone == null) {
                 g.setColor(today ? INK : getForeground());
                 g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
-            } else paintDeadlineMark(g, tone, x - radius, 21 - radius, radius * 2);
+            } else paintDeadlineMark(g, tone, historical, x - radius, 21 - radius, radius * 2);
+            int ring = TimelineFocus.ringPriority(focused, nearest);
+            if (ring > 0) {
+                // Emphasis is a thin ring: never a larger urgent fill, and selection outranks nearest.
+                var tint = ring == 2 ? ACCENT_TEXT : OCHRE;
+                int alpha = Math.round(255 * (ring == 2 ? .18f + .27f * focusGlow : .42f));
+                g.setColor(new Color(tint.getRed(), tint.getGreen(), tint.getBlue(), alpha));
+                g.setStroke(new java.awt.BasicStroke(ring == 2 ? 1.4f : 1.1f));
+                int ringRadius = radius + 3;
+                g.draw(new java.awt.geom.Ellipse2D.Double(x - ringRadius, 21 - ringRadius,
+                        ringRadius * 2, ringRadius * 2));
+            }
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             var text = new java.awt.font.TextLayout(label, font(13, today || active), g.getFontRenderContext());
             int start = x + 8;
             double available = getWidth() - start - 3;
             double scale = Math.min(dateLabelScale(getParent().getX() + getX() + x), available / Math.max(1, text.getBounds().getMaxX()));
-            g.setColor(today || active ? INK : MUTED);
+            g.setColor(today || active || focused ? INK : MUTED);
             if (scale > 0) {
                 g.translate(start, 17);
                 g.scale(scale, scale);
                 text.draw(g, 0, 0);
             }
             g.dispose();
+        }
+
+        private void tickFocus() {
+            if (!isShowing()) {
+                focusFade.stop();
+                return;
+            }
+            float elapsed = Math.min(1f, (System.nanoTime() - focusStarted) / (float) (MOTION_MILLIS * 1_000_000L));
+            focusGlow = (float) revealProgress(elapsed);
+            repaint();
+            if (elapsed >= 1f) focusFade.stop();
+        }
+
+        @Override public void removeNotify() {
+            focusFade.stop();
+            super.removeNotify();
         }
     }
 

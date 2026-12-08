@@ -1,7 +1,6 @@
 package app.easyddl.windows;
 
 import app.easyddl.core.AgendaSelection;
-import app.easyddl.core.AgendaStatus;
 import app.easyddl.core.WidgetAgenda;
 
 import javax.swing.BorderFactory;
@@ -10,7 +9,6 @@ import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import javax.swing.Timer;
@@ -45,7 +43,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 final class DesktopDeadlineCard {
@@ -58,8 +55,7 @@ final class DesktopDeadlineCard {
     private final Path directory;
     private final Supplier<List<WidgetAgenda.Row>> entries;
     private final Consumer<AgendaSelection.Ref> open;
-    private final Function<AgendaSelection.Ref, AgendaStatus.Target> completeTarget;
-    private final Function<AgendaStatus.Target, String> completeItem;
+    private final Consumer<AgendaSelection.Ref> submit;
     private final Runnable changed;
     private final Timer maintenance = new Timer(5_000, event -> maintain());
     private Settings settings;
@@ -84,17 +80,21 @@ final class DesktopDeadlineCard {
     private String problem = "";
 
     DesktopDeadlineCard(JFrame agenda, Path directory, Supplier<List<WidgetAgenda.Row>> entries,
-                        Consumer<AgendaSelection.Ref> open,
-                        Function<AgendaSelection.Ref, AgendaStatus.Target> completeTarget,
-                        Function<AgendaStatus.Target, String> completeItem, Runnable changed) {
+                        Consumer<AgendaSelection.Ref> open, Consumer<AgendaSelection.Ref> submit,
+                        Runnable changed) {
         this.agenda = agenda;
         this.directory = directory;
         this.entries = entries;
         this.open = open;
-        this.completeTarget = completeTarget;
-        this.completeItem = completeItem;
+        this.submit = submit;
         this.changed = changed;
         this.settings = Settings.read(directory.resolve(FILE));
+    }
+
+    /** Submission needs a live, still-open item with a usable link; anything else falls back to details. */
+    static boolean submissionAvailable(boolean resolved, boolean done, boolean submitted,
+                                       boolean sourceClosed, String link) {
+        return resolved && !done && !submitted && !sourceClosed && link != null && !link.isBlank();
     }
 
     boolean enabled() { return settings.enabled(); }
@@ -199,7 +199,8 @@ final class DesktopDeadlineCard {
         if (current.isEmpty()) {
             var empty = Theme.button("打开事项", false, event -> open.accept(null));
             empty.getAccessibleContext().setAccessibleDescription("暂无即将截止的事项");
-            var caption = Theme.label("暂无即将截止的事项", 13, Theme.MUTED, false);
+            var caption = Theme.label("暂无即将截止的事项", app.easyddl.core.VisualMetrics.BODY_TEXT_SIZE,
+                    Theme.MUTED, false);
             caption.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 0));
             rows.add(caption);
             rows.add(empty);
@@ -256,8 +257,8 @@ final class DesktopDeadlineCard {
         heading.setOpaque(false);
         heading.setLayout(new BoxLayout(heading, BoxLayout.X_AXIS));
         heading.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));
-        var title = Theme.label(TITLE, 15, Theme.INK, true);
-        countdown = Theme.label("", 12, Theme.MUTED, false);
+        var title = Theme.label(TITLE, app.easyddl.core.VisualMetrics.ITEM_TITLE_SIZE, Theme.INK, true);
+        countdown = Theme.label("", app.easyddl.core.VisualMetrics.SUPPORTING_TEXT_SIZE, Theme.MUTED, false);
         heading.add(title);
         heading.add(Box.createHorizontalStrut(9));
         heading.add(countdown);
@@ -329,60 +330,23 @@ final class DesktopDeadlineCard {
         openButton.setLayout(new BorderLayout(7, 0));
         openButton.setBorder(BorderFactory.createEmptyBorder(4, 9, 4, 4));
         openButton.putClientProperty("agenda.ref", entry.ref());
-        var title = Theme.ellipsisLabel(entry.title(), lead ? 14 : 12, Theme.INK, lead);
+        var title = Theme.ellipsisLabel(entry.title(),
+                lead ? app.easyddl.core.VisualMetrics.ITEM_TITLE_SIZE : app.easyddl.core.VisualMetrics.BODY_TEXT_SIZE,
+                Theme.INK, lead);
         openButton.add(title, BorderLayout.CENTER);
-        openButton.add(Theme.label(entry.deadlineLabel(), lead ? 12 : 11,
-                entry.urgent() ? Theme.ACCENT_TEXT : Theme.MUTED, false), BorderLayout.EAST);
-        openButton.getAccessibleContext().setAccessibleName(entry.title() + "，" + entry.deadlineLabel());
+        openButton.add(Theme.label(entry.deadlineLabel(), app.easyddl.core.VisualMetrics.SUPPORTING_TEXT_SIZE,
+                entry.urgent() ? Theme.urgentText : Theme.MUTED, false), BorderLayout.EAST);
+        openButton.getAccessibleContext().setAccessibleName(entry.title() + "，" + entry.deadlineLabel() + "，打开详情");
         row.add(openButton, BorderLayout.CENTER);
 
-        var completeButton = Theme.button("完成", false, event -> complete(entry));
-        completeButton.setFont(Theme.font(11, true));
-        completeButton.setBorder(BorderFactory.createEmptyBorder(5, 8, 5, 8));
-        completeButton.putClientProperty("agenda.ref", entry.ref());
-        completeButton.setToolTipText("标记「" + entry.title() + "」为已处理");
-        completeButton.getAccessibleContext().setAccessibleName("完成 " + entry.title());
-        row.add(completeButton, BorderLayout.EAST);
+        var submitButton = Theme.quietButton("›", event -> submit.accept(entry.ref()));
+        submitButton.setFont(Theme.font(16, false));
+        submitButton.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
+        submitButton.putClientProperty("agenda.ref", entry.ref());
+        submitButton.setToolTipText("打开「" + entry.title() + "」的提交入口");
+        submitButton.getAccessibleContext().setAccessibleName("提交 " + entry.title());
+        row.add(submitButton, BorderLayout.EAST);
         return row;
-    }
-
-    private void complete(WidgetAgenda.Row entry) {
-        AgendaStatus.Target target;
-        try {
-            target = completeTarget.apply(entry.ref());
-        } catch (RuntimeException failure) {
-            target = null;
-        }
-        if (target == null || target.done()) {
-            JOptionPane.showMessageDialog(window, "这条事项已更新或移除，已重新读取。", "EasyDDL",
-                    JOptionPane.WARNING_MESSAGE);
-            refresh();
-            return;
-        }
-        var message = new javax.swing.JTextArea("把这条事项标记为已处理？\n" + entry.title());
-        message.setEditable(false);
-        message.setOpaque(false);
-        message.setLineWrap(true);
-        message.setWrapStyleWord(true);
-        message.setFont(Theme.font(13, false));
-        message.setForeground(Theme.INK);
-        message.setColumns(22);
-        message.setRows(0);
-        message.setBorder(BorderFactory.createEmptyBorder());
-        Object[] options = {"取消", "完成"};
-        int choice = JOptionPane.showOptionDialog(window, message, "完成事项",
-                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
-        if (choice != 1) return;
-        String problem;
-        try {
-            problem = completeItem.apply(target);
-        } catch (RuntimeException failure) {
-            problem = "暂时无法更新事项，请稍后重试。";
-        }
-        if (problem != null && !problem.isBlank()) {
-            JOptionPane.showMessageDialog(window, problem, "EasyDDL", JOptionPane.WARNING_MESSAGE);
-        }
-        refresh();
     }
 
     private void trackHover(Component component) {

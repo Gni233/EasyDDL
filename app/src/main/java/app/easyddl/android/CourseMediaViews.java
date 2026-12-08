@@ -26,6 +26,8 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.concurrent.Executors;
 
+import static app.easyddl.core.VisualMetrics.SUPPORTING_TEXT_SIZE;
+
 final class CourseMediaViews {
     static final int SAVE_DOCUMENT = 32;
     private final Activity host;
@@ -206,7 +208,9 @@ final class CourseMediaViews {
         section.removeAllViews();
         picture.setImageBitmap(bitmap);
         ui.add(section, picture, 0);
-        if (!image.caption().isBlank()) ui.add(section, ui.text(image.caption(), 11, ui.colors.muted(), false), 4);
+        if (!image.caption().isBlank()) {
+            ui.add(section, ui.text(image.caption(), SUPPORTING_TEXT_SIZE, ui.colors.muted(), false), 4);
+        }
     }
 
     void togglePreview(Paper ui, LinearLayout container, Button control, String address, String label) {

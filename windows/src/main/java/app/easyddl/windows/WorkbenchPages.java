@@ -9,8 +9,8 @@ import javax.swing.JLayeredPane;
 import javax.swing.JPanel;
 
 final class WorkbenchPages extends JLayeredPane {
-    static final int SCROLL_CLEARANCE = 77;
-    private static final int DOCK_OFFSET = 12;
+    static final int SCROLL_CLEARANCE = AgendaLayout.NAV_DOCK_CLEARANCE;
+    private static final int DOCK_OFFSET = AgendaLayout.NAV_DOCK_OFFSET;
 
     enum Page { AGENDA, INTAKE, SOURCES }
 

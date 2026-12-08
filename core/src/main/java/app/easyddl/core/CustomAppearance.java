@@ -67,11 +67,19 @@ public record CustomAppearance(int paper, int primary, int secondary) {
         int muted = textOn(blend(ink, paper, .34), ink, surfaces, 4.5);
         int focus = textOn(primary, ink, surfaces, 4.5);
         int futureOutline = textOn(0xff806500, ink, surfaces, 3);
+        int futureText = textOn(base.ochre(), ink, surfaces, 4.5);
+        int completedText = textOn(base.green(), ink, surfaces, 4.5);
+        int[] deadlineSurfaces = java.util.Arrays.copyOf(surfaces, surfaces.length + 1);
+        deadlineSurfaces[surfaces.length] = base.urgentSurface();
+        int urgentText = textOn(base.urgentText(), ink, deadlineSurfaces, 4.5);
+        int urgentMark = textOn(base.urgentMark(), ink, deadlineSurfaces, 3);
+        int completedMark = textOn(base.completedMark(), ink, surfaces, 3);
+        int undatedMark = textOn(base.undatedMark(), ink, surfaces, 3);
         return new PaperColors.Palette(paper, surface, rail, panel, selected,
                 blend(paper, ink, .18), blend(paper, ink, .46), base.past(), muted,
                 ink, body, muted, primary, focus, foreground(primary),
-                base.ochre(), base.green(), base.teal(), base.mauve(), base.urgentSurface(), base.urgentText(),
-                base.urgentMark(), base.futureMark(), futureOutline, base.completedMark(), base.undatedMark());
+                futureText, completedText, base.teal(), base.mauve(), base.urgentSurface(), urgentText,
+                urgentMark, base.futureMark(), futureOutline, completedMark, undatedMark);
     }
 
     private static int readable(int color, int anchor, int ink) {

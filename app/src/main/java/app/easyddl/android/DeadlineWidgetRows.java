@@ -31,7 +31,7 @@ public final class DeadlineWidgetRows extends RemoteViewsService {
             @Override public RemoteViews getViewAt(int position) {
                 var row = rows.get(position);
                 var view = new RemoteViews(getPackageName(), R.layout.deadline_widget_row);
-                DeadlineWidget.bindRow(getApplicationContext(), view, row);
+                DeadlineWidget.bindRow(getApplicationContext(), view, row, position == 0);
                 view.setOnClickFillInIntent(R.id.deadline_widget_single, new Intent().setData(DeadlineWidget.itemUri(row.ref())));
                 return view;
             }

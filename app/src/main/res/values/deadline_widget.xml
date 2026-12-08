@@ -1,12 +1,12 @@
 <resources>
     <string name="deadline_widget_title">最近DDL</string>
     <string name="deadline_widget_countdown_preset">倒计时</string>
-    <string name="deadline_widget_countdown_description">突出显示最近一项的剩余时间。</string>
+    <string name="deadline_widget_countdown_description">突出显示最近一项和剩余时间。</string>
     <string name="deadline_widget_single_preset">最近一项</string>
-    <string name="deadline_widget_single_description">只显示最早到期的事项和截止时间。</string>
+    <string name="deadline_widget_single_description">只显示最早到期的作业和截止时间。</string>
     <string name="deadline_widget_list_preset">截止列表</string>
     <string name="deadline_widget_list_description">按卡片高度显示最多三项。</string>
-    <string name="deadline_widget_empty">暂无即将截止的事项</string>
+    <string name="deadline_widget_empty">暂无待处理作业</string>
     <string name="deadline_widget_row_description">%1$s，%2$s 截止</string>
     <string name="deadline_widget_setup">添加桌面卡片</string>
     <string name="deadline_widget_view_setup">从桌面添加</string>

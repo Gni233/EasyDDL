@@ -17,27 +17,92 @@ public final class VisualPaletteCases {
                 require(heading > body && body > supporting && supporting >= 4.5,
                         "Headings, body, and secondary text need distinct contrast on every surface");
                 require(contrast(palette.accentText(), base) >= 3, "The keyboard focus indicator must stay visible");
-                int yellow = palette.deadlineMark(Timeline.DeadlineStatus.FUTURE);
+                int amber = palette.deadlineMark(Timeline.DeadlineStatus.FUTURE);
                 int outline = palette.deadlineMarkOutline(Timeline.DeadlineStatus.FUTURE);
-                require(contrast(outline == 0 ? yellow : outline, base) >= 3, "The yellow date marker needs a visible edge");
+                require(contrast(outline == 0 ? amber : outline, base) >= 3, "The amber date marker needs a visible edge");
             }
             require(contrast(palette.onAccent(), palette.accent()) >= 4.5, "Primary action text needs contrast");
             require(contrast(palette.urgentText(), palette.urgentSurface()) >= 4.5, "An urgent deadline must remain readable");
+            require(palette.deadlineText(Timeline.DeadlineStatus.FUTURE, false) == palette.ochre()
+                            && palette.deadlineText(Timeline.DeadlineStatus.URGENT, false) == palette.urgentText()
+                            && palette.deadlineText(Timeline.DeadlineStatus.PAST, false) == palette.urgentText()
+                            && palette.deadlineText(Timeline.DeadlineStatus.PAST, true) == palette.pastText()
+                            && palette.deadlineText(Timeline.DeadlineStatus.COMPLETED, true) == palette.green(),
+                    "Future, urgent, open-overdue, historical and completed text keep separate semantic colors");
+            require(palette.deadlineMark(Timeline.DeadlineStatus.PAST, false) == palette.urgentMark()
+                            && palette.deadlineMark(Timeline.DeadlineStatus.PAST, true) == palette.pastText(),
+                    "Only an open overdue marker may turn red; history stays a readable quiet gray");
+            requireDeadlineContrast(palette);
+            requireDeadlineMarkContrast(palette);
         }
+        requireDeadlineContrast(PaperColors.LIME);
+        requireDeadlineMarkContrast(PaperColors.LIME);
+        verifyTypographyRoles();
         require(contrast(PaperColors.LIME.muted(), PaperColors.LIME.selected()) >= 4.5, "lime captions stay readable");
         verifyComposedAppearance();
         require(!CustomAppearance.requested("汇入本学期作业和讲座"), "ordinary intake does not change appearance");
         for (int color : new int[]{0xff000000, 0xff757575, 0xffffcc28, 0xff542aff, 0xffffffff}) {
-            var selected = new CustomAppearance(color, 0xffe83462, 0xff0a0a0a).palette();
+            var appearance = new CustomAppearance(color, 0xffe83462, 0xff0a0a0a);
+            var selected = appearance.palette();
             require(contrast(selected.body(), selected.surface()) >= 4.5 && contrast(selected.muted(), selected.selected()) >= 4.5,
                     "custom colors preserve contrast on extreme and mid-tone backgrounds");
-            require(selected.futureMark() == PaperColors.LIGHT.futureMark(), "custom colors preserve the yellow deadline marker");
+            require(selected.futureMark() == (appearance.dark() ? PaperColors.DARK : PaperColors.LIGHT).futureMark(),
+                    "custom colors preserve the amber deadline marker for their theme");
+            require(contrast(selected.urgentText(), selected.urgentSurface()) >= 4.5,
+                    "custom urgent text remains readable on its tinted surface");
+            requireDeadlineContrast(selected);
+            requireDeadlineMarkContrast(selected);
         }
         require(VisualMetrics.timelineDateScale(35, 180, 0, 800) < VisualMetrics.timelineDateScale(125, 180, 0, 800)
                         && VisualMetrics.timelineDateScale(125, 180, 0, 800) < VisualMetrics.timelineDateScale(180, 180, 0, 800)
                         && VisualMetrics.timelineDateScale(180, 180, 0, 800) > VisualMetrics.timelineDateScale(610, 180, 0, 800),
                 "date labels grow towards today from either side");
         System.out.println("PASS neutral surfaces, deadline markers, action labels and focus contrast in both themes");
+    }
+
+    private static void verifyTypographyRoles() {
+        require(VisualMetrics.BODY_TEXT_SIZE == 14 && VisualMetrics.BODY_SIZE == 15,
+                "body copy gets a new role without mechanically restyling legacy BODY_SIZE consumers");
+        require(VisualMetrics.ITEM_TITLE_SIZE == 15 && VisualMetrics.ITEM_TITLE_WEIGHT == 600,
+                "item titles have a compact semibold role");
+        require(VisualMetrics.DETAIL_TITLE_SIZE == 24 && VisualMetrics.DETAIL_TITLE_WEIGHT == 650,
+                "detail titles have a distinct strong role");
+        require(VisualMetrics.DEADLINE_TIME_SIZE == 22 && VisualMetrics.DEADLINE_TIME_WEIGHT == 650,
+                "deadline clocks have their own strong role");
+        require(VisualMetrics.SUPPORTING_TEXT_SIZE >= 12 && VisualMetrics.CAPTION_SIZE == VisualMetrics.SUPPORTING_TEXT_SIZE,
+                "supporting copy never drops below twelve logical pixels");
+        require(VisualMetrics.CARD_RADIUS == 10 && VisualMetrics.DEADLINE_CARD_RADIUS == 10
+                        && VisualMetrics.CONTROL_RADIUS >= 6 && VisualMetrics.CONTROL_RADIUS <= 8
+                        && VisualMetrics.BUTTON_RADIUS >= 6 && VisualMetrics.BUTTON_RADIUS <= 8,
+                "cards and small controls use restrained corner roles");
+        require(VisualMetrics.MOTION_MILLIS >= 180 && VisualMetrics.MOTION_MILLIS <= 240,
+                "shared transitions stay within the quiet motion range");
+    }
+
+    private static void requireDeadlineMarkContrast(PaperColors.Palette palette) {
+        for (int base : new int[]{palette.paper(), palette.surface(), palette.rail(), palette.panel(), palette.selected()}) {
+            for (var status : Timeline.DeadlineStatus.values()) {
+                for (boolean historical : new boolean[]{false, true}) {
+                    int outline = palette.deadlineMarkOutline(status);
+                    int mark = outline == 0 ? palette.deadlineMark(status, historical) : outline;
+                    require(contrast(mark, base) >= 3,
+                            "deadline marker needs contrast: " + status + ", historical=" + historical
+                                    + ", surface=" + CustomAppearance.hex(base));
+                }
+            }
+        }
+    }
+
+    private static void requireDeadlineContrast(PaperColors.Palette palette) {
+        for (int base : new int[]{palette.paper(), palette.surface(), palette.rail(), palette.panel(), palette.selected()}) {
+            for (var status : Timeline.DeadlineStatus.values()) {
+                for (boolean historical : new boolean[]{false, true}) {
+                    require(contrast(palette.deadlineText(status, historical), base) >= 4.5,
+                            "deadline text needs contrast: " + status + ", historical=" + historical
+                                    + ", surface=" + CustomAppearance.hex(base));
+                }
+            }
+        }
     }
 
     private static void verifyComposedAppearance() throws Exception {

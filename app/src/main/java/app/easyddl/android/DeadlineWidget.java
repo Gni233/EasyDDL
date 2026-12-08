@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -166,17 +167,24 @@ public class DeadlineWidget extends AppWidgetProvider {
             view.setViewVisibility(R.id.deadline_widget_single, rows.isEmpty() ? View.GONE : View.VISIBLE);
             if (!rows.isEmpty()) {
                 var row = rows.get(0);
-                bindRow(context, view, row);
+                view.setTextColor(R.id.deadline_widget_countdown, deadlineColor(context, row));
+                bindRow(context, view, row, true);
                 view.setOnClickPendingIntent(R.id.deadline_widget_single, openItem(context, row.ref()));
             }
             return view;
         }
         view.setViewVisibility(R.id.deadline_widget_countdown_panel, featured ? View.VISIBLE : View.GONE);
-        if (featured) {
+        if (!rows.isEmpty()) {
             var first = rows.get(0);
-            view.setTextViewText(R.id.deadline_widget_featured_time, countdown.isEmpty() ? first.deadlineLabel() : countdown);
-            view.setTextViewText(R.id.deadline_widget_featured_title, first.title());
-            view.setOnClickPendingIntent(R.id.deadline_widget_countdown_panel, openItem(context, first.ref()));
+            int accent = deadlineColor(context, first);
+            view.setTextColor(R.id.deadline_widget_countdown, accent);
+            if (featured) {
+                view.setTextViewText(R.id.deadline_widget_featured_time, countdown.isEmpty() ? first.deadlineLabel() : countdown);
+                view.setTextViewText(R.id.deadline_widget_featured_title, first.title());
+                view.setTextColor(R.id.deadline_widget_featured_time, accent);
+                view.setTextColor(R.id.deadline_widget_featured_title, context.getColor(R.color.deadline_widget_body));
+                view.setOnClickPendingIntent(R.id.deadline_widget_countdown_panel, openItem(context, first.ref()));
+            }
         }
         boolean list = style == Style.LIST && !rows.isEmpty();
         view.setViewVisibility(R.id.deadline_widget_list, list ? View.VISIBLE : View.GONE);
@@ -188,11 +196,22 @@ public class DeadlineWidget extends AppWidgetProvider {
         return view;
     }
 
-    static void bindRow(Context context, RemoteViews view, WidgetAgenda.Row row) {
+    private static int deadlineColor(Context context, WidgetAgenda.Row row) {
+        return context.getColor(row.urgent() ? R.color.deadline_widget_urgent : R.color.deadline_widget_future);
+    }
+
+    static void bindRow(Context context, RemoteViews view, WidgetAgenda.Row row, boolean leading) {
         view.setTextViewText(R.id.deadline_widget_item_title, row.title());
         view.setTextViewText(R.id.deadline_widget_item_time, row.deadlineLabel());
-        view.setTextColor(R.id.deadline_widget_item_time,
-                context.getColor(row.urgent() ? R.color.deadline_widget_urgent : R.color.deadline_widget_muted));
+        view.setTextColor(R.id.deadline_widget_item_title,
+                context.getColor(leading ? R.color.deadline_widget_ink : R.color.deadline_widget_body));
+        int time = row.urgent() ? R.color.deadline_widget_urgent
+                : leading ? R.color.deadline_widget_future : R.color.deadline_widget_muted;
+        view.setTextColor(R.id.deadline_widget_item_time, context.getColor(time));
+        if (leading && view.getLayoutId() == R.layout.deadline_widget_row) {
+            view.setTextViewTextSize(R.id.deadline_widget_item_title, TypedValue.COMPLEX_UNIT_SP, 15);
+            view.setTextViewTextSize(R.id.deadline_widget_item_time, TypedValue.COMPLEX_UNIT_SP, 13);
+        }
         view.setContentDescription(R.id.deadline_widget_single,
                 context.getString(R.string.deadline_widget_row_description, row.title(), row.deadlineLabel()));
     }

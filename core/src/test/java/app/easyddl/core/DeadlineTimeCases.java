@@ -14,6 +14,8 @@ public final class DeadlineTimeCases {
         approximateClock();
         approximateDayOnly();
         dateOnlyDeadline();
+        nearestAddressableItem();
+        historicalItemsDoNotBecomeUrgent();
         reminderEligibility();
         System.out.println("PASS approximate and date-only deadline semantics stay explainable and never look exact");
     }
@@ -36,6 +38,11 @@ public final class DeadlineTimeCases {
                 "the list row marks the estimate");
         check(DeadlinePresentation.nearest(Stream.of(estimate), now, ZONE).equals("最近的截止时间约为今天 14:20。"),
                 "the nearest caption states that the time is approximate");
+        var nearest = DeadlinePresentation.nearestItem(
+                Stream.of(new DeadlinePresentation.Entry(new AgendaSelection.Ref(5, "estimate"), estimate)), now, ZONE);
+        check(nearest != null && nearest.ref().id() == 5
+                        && nearest.summary().equals("最近的截止时间约为今天 14:20。"),
+                "the nearest projection keeps its item identity and the approximate caption");
     }
 
     private static void approximateDayOnly() {
@@ -70,6 +77,63 @@ public final class DeadlineTimeCases {
                 "editing uses the same pending-time term");
         check(Timeline.WAITING_FOR_DATE.equals("时间待确认") && !Timeline.WAITING_FOR_DATE.equals(Timeline.TIME_PENDING),
                 "a missing date and a missing clock keep distinct terms");
+    }
+
+    private static void nearestAddressableItem() {
+        long now = time("2026-11-25T13:00");
+        var exact = HomeworkDates.fromTime(time("2026-11-25T14:20"), false, ZONE);
+        var dateOnly = new HomeworkDates.Date(LocalDate.parse("2026-11-25"), null, false);
+        var later = HomeworkDates.fromTime(time("2026-11-26T09:00"), false, ZONE);
+        var elapsed = HomeworkDates.fromTime(time("2026-11-25T11:00"), false, ZONE);
+        var nearest = new AgendaSelection.Ref(20, "nearest");
+        var floating = new AgendaSelection.Ref(3, "date-only");
+        var future = new AgendaSelection.Ref(1, "later");
+        var past = new AgendaSelection.Ref(2, "past");
+        var selected = DeadlinePresentation.nearestItem(Stream.of(
+                new DeadlinePresentation.Entry(future, later),
+                new DeadlinePresentation.Entry(floating, dateOnly),
+                new DeadlinePresentation.Entry(nearest, exact),
+                new DeadlinePresentation.Entry(past, elapsed)), now, ZONE);
+        check(selected != null && selected.ref().equals(nearest) && selected.deadline().equals(exact)
+                        && selected.summary().equals("最近的截止时间是今天 14:20。"),
+                "the nearest projection carries the actual item ref and the existing caption");
+        var reordered = DeadlinePresentation.nearestItem(Stream.of(
+                new DeadlinePresentation.Entry(nearest, exact),
+                new DeadlinePresentation.Entry(past, elapsed),
+                new DeadlinePresentation.Entry(future, later),
+                new DeadlinePresentation.Entry(floating, dateOnly)), now, ZONE);
+        check(reordered.equals(selected), "nearest identity is independent of list position");
+        var lowerIdentity = new AgendaSelection.Ref(4, "same-time");
+        var tied = DeadlinePresentation.nearestItem(Stream.of(
+                new DeadlinePresentation.Entry(nearest, exact),
+                new DeadlinePresentation.Entry(lowerIdentity, exact)), now, ZONE);
+        check(tied.ref().equals(lowerIdentity), "equal deadlines use stable ref identity rather than encounter order");
+        check(DeadlinePresentation.nearestItem(Stream.of(new DeadlinePresentation.Entry(past, elapsed)), now, ZONE) == null,
+                "elapsed deadlines do not produce a nearest highlight");
+        var alone = DeadlinePresentation.nearestItem(
+                Stream.of(new DeadlinePresentation.Entry(floating, dateOnly)), now, ZONE);
+        check(alone != null && alone.ref().equals(floating) && alone.deadline().equals(dateOnly)
+                        && alone.summary().equals("最近的截止日期是今天。"),
+                "a date-only nearest keeps its ref and reads as a date");
+        check(DeadlinePresentation.nearestItem(Stream.of(
+                        new DeadlinePresentation.Entry(new AgendaSelection.Ref(0, "unaddressable"), later)), now, ZONE) == null,
+                "an entry without a usable item id cannot become the nearest highlight");
+    }
+
+    private static void historicalItemsDoNotBecomeUrgent() {
+        long now = time("2026-11-25T13:00");
+        var soon = HomeworkDates.fromTime(time("2026-11-25T14:00"), false, ZONE);
+        var point = soon.point(ZONE);
+        var open = Timeline.deadlineStatus(point, soon.exactTime(), false, false, now, ZONE);
+        var completed = Timeline.deadlineStatus(point, soon.exactTime(), true, false, now, ZONE);
+        var closed = Timeline.deadlineStatus(point, soon.exactTime(), false, true, now, ZONE);
+        check(open == Timeline.DeadlineStatus.URGENT && completed == Timeline.DeadlineStatus.COMPLETED
+                        && closed == Timeline.DeadlineStatus.PAST,
+                "completion and source closure keep their existing non-urgent status");
+        check(PaperColors.LIGHT.deadlineText(completed, true) == PaperColors.LIGHT.green()
+                        && PaperColors.LIGHT.deadlineText(closed, true) == PaperColors.LIGHT.pastText()
+                        && PaperColors.LIGHT.deadlineText(closed, false) == PaperColors.LIGHT.urgentText(),
+                "only an open overdue item may use the overdue red role");
     }
 
     private static void reminderEligibility() {

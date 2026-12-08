@@ -107,6 +107,7 @@ public final class HarnessWorkspaceCases {
         require(tool(new HarnessWorkspace(inbox, zone, "把界面字号调大一些"), "compose_interface")
                         .run(new JSONObject().put("text", 110)).proposal() != null,
                 "an explicit appearance request still proposes");
+        appearanceGuardrails(inbox, zone);
 
         long received = LocalDateTime.of(2026, 12, 4, 10, 0).atZone(zone).toInstant().toEpochMilli();
         var route = inbox.rule().chatRoutes(Intake.Source.WECHAT).getFirst();
@@ -115,6 +116,44 @@ public final class HarnessWorkspaceCases {
         require(tool(new HarnessWorkspace(inbox, zone, "给这条提前两小时提醒"), "propose_reminder")
                         .run(new JSONObject().put("id", clock.id()).put("minutes", 120)).proposal() != null,
                 "an explicit reminder request still proposes");
+    }
+
+    private static void appearanceGuardrails(DesktopInbox inbox, ZoneId zone) throws Exception {
+        var restyle = tool(new HarnessWorkspace(inbox, zone, "把界面调得更紧凑一些"), "compose_interface");
+        require(restyle.run(new JSONObject().put("spacing", 90).put("corners", 80)).proposal() != null,
+                "density changes still propose a preview");
+        deniedTool(restyle, new JSONObject().put("text", 90), "100%");
+        deniedTool(restyle, new JSONObject().put("sources", "hidden"), "来源");
+        deniedTool(restyle, new JSONObject().put("primaryAction", "删除"), "主操作");
+        deniedTool(restyle, new JSONObject().put("statusLabel", "已完成"), "状态文案");
+        deniedTool(restyle, new JSONObject().put("nearestPriority", false), "最近截止");
+        deniedTool(restyle, new JSONObject().put("urgentText", "#00FF00"), "语义色");
+        deniedTool(restyle, new JSONObject().put("touchTarget", 40), "48dp");
+        deniedTool(restyle, new JSONObject().put("timeline", "hidden"), "隐藏时间轴");
+
+        var hide = tool(new HarnessWorkspace(inbox, zone, "把时间轴隐藏起来"), "compose_interface");
+        require(hide.run(new JSONObject().put("timeline", "hidden")).proposal() != null,
+                "hiding the timeline still proposes when the user explicitly asks");
+
+        var recolor = tool(new HarnessWorkspace(inbox, zone, "把界面配色换成清爽的蓝色"), "compose_interface");
+        var colored = recolor.run(new JSONObject().put("colors",
+                new JSONObject().put("paper", "#F7F7F7").put("primary", "#1E4FD3").put("secondary", "#DCE6FF")))
+                .proposal().edit();
+        require(colored instanceof app.easyddl.core.InterfaceStyle.Change change
+                        && !change.notes().isEmpty(),
+                "an Agent colour proposal explains the automatic contrast correction");
+    }
+
+    private static void deniedTool(app.easyddl.core.harness.Tool tool, JSONObject arguments, String expected) {
+        try {
+            tool.run(arguments);
+            throw new AssertionError("must refuse " + arguments);
+        } catch (IllegalArgumentException refusal) {
+            require(refusal.getMessage() != null && refusal.getMessage().contains(expected),
+                    "refusal should explain " + expected + ", got " + refusal.getMessage());
+        } catch (Exception unexpected) {
+            throw new AssertionError("unexpected failure for " + arguments, unexpected);
+        }
     }
 
     private static app.easyddl.core.harness.Tool tool(HarnessWorkspace workspace, String name) {
