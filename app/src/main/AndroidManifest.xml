@@ -43,11 +43,6 @@
         </activity>
 
         <activity android:name=".CoursePageActivity" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:exported="false" />
-        <activity android:name=".DeadlineWidgetConfig" android:exported="true" android:excludeFromRecents="true" android:taskAffinity="">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
-            </intent-filter>
-        </activity>
 
         <service android:name=".WebFeedJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".CourseSyncJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE" />
@@ -73,7 +68,7 @@
 
         <service android:name=".DeadlineWidgetRows" android:exported="false"
             android:permission="android.permission.BIND_REMOTEVIEWS" />
-        <receiver android:name=".DeadlineWidget" android:exported="false" android:label="@string/deadline_widget_title">
+        <receiver android:name=".DeadlineWidget" android:exported="false" android:label="@string/deadline_widget_list_preset">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="android.intent.action.TIME_SET" />
@@ -82,6 +77,18 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/deadline_widget" />
+        </receiver>
+        <receiver android:name=".DeadlineWidget$Countdown" android:exported="false" android:label="@string/deadline_widget_countdown_preset">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/deadline_widget_countdown" />
+        </receiver>
+        <receiver android:name=".DeadlineWidget$Next" android:exported="false" android:label="@string/deadline_widget_single_preset">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/deadline_widget_next" />
         </receiver>
     </application>
 </manifest>

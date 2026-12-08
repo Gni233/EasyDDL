@@ -1,6 +1,5 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:configure="app.easyddl.android.DeadlineWidgetConfig"
-    android:description="@string/deadline_widget_description"
+    android:description="@string/deadline_widget_list_description"
     android:initialLayout="@layout/deadline_widget"
     android:minWidth="250dp"
     android:minHeight="110dp"
@@ -8,8 +7,7 @@
     android:minResizeHeight="60dp"
     android:targetCellWidth="4"
     android:targetCellHeight="2"
-    android:previewLayout="@layout/deadline_widget"
+    android:previewImage="@drawable/deadline_widget_preview_list"
     android:resizeMode="horizontal|vertical"
-    android:widgetFeatures="reconfigurable|configuration_optional"
     android:updatePeriodMillis="1800000"
     android:widgetCategory="home_screen" />

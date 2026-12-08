@@ -185,6 +185,10 @@ public final class MainActivity extends Activity {
     private EditText intakeEditor;
     private LinearLayout intakeExampleOptions;
     private View bottomNavigation;
+    private View widgetRecommendation;
+    private boolean widgetRecommendationAvailable;
+    private long widgetRecommendationRevision;
+    private final Runnable readWidgetRecommendation = this::readWidgetRecommendation;
     private boolean intakeReplyExpected;
     private boolean intakeUseModel;
     private boolean applyingIntakePreview;
@@ -463,6 +467,7 @@ public final class MainActivity extends Activity {
             if (namedNotificationCheck != null) namedNotificationCheck.resume();
             if (namedWebCoverageChanged != null) namedWebCoverageChanged.run();
             courseAnswersChanged.run();
+            checkWidgetRecommendation();
         }
     };
     private final Runnable changes = () -> {
@@ -638,6 +643,7 @@ public final class MainActivity extends Activity {
         });
         if (sourceCheckFeedback.isEmpty()) sourceCheckFeedback = IntakeCheckAll.lastFeedback();
         if (preferences.capturing() && !NotificationCapture.isConnected()) refreshNotificationConnection();
+        checkWidgetRecommendation();
         render(true);
         main.post(deadlineClock);
         if (namedNotificationCheck != null) namedNotificationCheck.resume();
@@ -655,6 +661,7 @@ public final class MainActivity extends Activity {
     private void finishOnboarding(Runnable action) {
         if (!onboardingActive) return;
         completeOnboarding();
+        checkWidgetRecommendation();
         render(false);
         if (action != null) action.run();
     }
@@ -759,6 +766,7 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(courseAnswersChanged);
         courseAnswerUpdates.clear();
         main.removeCallbacks(refresh);
+        main.removeCallbacks(readWidgetRecommendation);
         executor.shutdown();
         draftReader.shutdownNow();
         courseDrafts.close();
@@ -939,6 +947,7 @@ public final class MainActivity extends Activity {
 
     private void renderOnboarding() {
         bottomNavigation = null;
+        widgetRecommendation = null;
         sourceNav = null;
         activeNav = null;
         nearestDeadline = null;
@@ -1023,6 +1032,7 @@ public final class MainActivity extends Activity {
         sourceNav = null;
         activeNav = null;
         bottomNavigation = null;
+        widgetRecommendation = null;
         nearestDeadline = null;
         detailDeadlineCard = null;
         queryReturnButton = null;
@@ -1110,6 +1120,7 @@ public final class MainActivity extends Activity {
         if (settingsOpen) settings(contents);
         else if (intakeVisible) {
             intake(contents);
+            addWidgetRecommendation(contents);
             root.addView(intakeComposer(), new LinearLayout.LayoutParams(-1, -2));
         }
         else if (sourcesVisible) showSourceHealth(contents);
@@ -1419,8 +1430,58 @@ public final class MainActivity extends Activity {
         return button;
     }
 
+    private void checkWidgetRecommendation() {
+        if (!resumed || onboardingActive || preferences.widgetRecommendationHandled()) return;
+        widgetRecommendationRevision++;
+        main.removeCallbacks(readWidgetRecommendation);
+        if (DeadlineWidget.placed(this)) dismissWidgetRecommendation();
+        else main.postDelayed(readWidgetRecommendation, 150);
+    }
+
+    private void readWidgetRecommendation() {
+        long revision = widgetRecommendationRevision;
+        var app = getApplicationContext();
+        executor.execute(() -> {
+            boolean available;
+            try { available = !DeadlineWidget.rows(app, System.currentTimeMillis(), ZoneId.systemDefault()).isEmpty(); }
+            catch (android.database.sqlite.SQLiteException unavailable) { return; }
+            main.post(() -> {
+                if (isDestroyed() || isFinishing() || revision != widgetRecommendationRevision
+                        || preferences.widgetRecommendationHandled()) return;
+                boolean appeared = available && !widgetRecommendationAvailable;
+                widgetRecommendationAvailable = available;
+                updateWidgetRecommendation();
+                if (appeared && intakePage()) followIntakeEnd();
+            });
+        });
+    }
+
+    private void addWidgetRecommendation(LinearLayout parent) {
+        if (preferences.widgetRecommendationHandled()) return;
+        var card = ui.panel(ui.colors.surface());
+        ui.add(card, ui.text(getString(R.string.deadline_widget_recommendation), CAPTION_SIZE, ui.colors.ink(), false), 0);
+        ui.add(card, ui.actionRow(ui.button(getString(R.string.deadline_widget_setup), true, () -> {
+            if (intakePage()) hideIntakeKeyboard();
+            DeadlineWidgetSetup.show(this, ui);
+        }), ui.quietButton(getString(R.string.deadline_widget_skip), this::dismissWidgetRecommendation)), SPACING_SMALL);
+        widgetRecommendation = card;
+        updateWidgetRecommendation();
+        ui.add(parent, card, intakePage() ? SPACING_MEDIUM : 0);
+    }
+
+    private void updateWidgetRecommendation() {
+        if (widgetRecommendation != null) widgetRecommendation.setVisibility(widgetRecommendationAvailable ? View.VISIBLE : View.GONE);
+    }
+
+    private void dismissWidgetRecommendation() {
+        preferences.markWidgetRecommendationHandled();
+        widgetRecommendationAvailable = false;
+        updateWidgetRecommendation();
+    }
+
     private void inbox(LinearLayout body) {
         expandedOriginals = -1;
+        addWidgetRecommendation(body);
         nearestDeadline = ui.text("", CAPTION_SIZE, ui.colors.muted(), false);
         nearestDeadline.setVisibility(View.GONE);
         var summary = ui.row();
@@ -2674,14 +2735,10 @@ public final class MainActivity extends Activity {
         ui.add(body, ui.actionRow(settingsJump("通知", sourceSection), settingsJump("规则", rulesSection),
                 settingsJump("设备", devicesSection), settingsJump("模型", modelsSection)), 0);
         boolean lime = ui.colors == app.easyddl.core.PaperColors.LIME;
-        boolean custom = ui.style.colors() != null;
-        ui.add(body, ui.actionRow(ui.quietButton("自定义配色", this::editAppearance),
-                ui.quietButton(lime || custom ? "外观跟随系统" : "使用黄绿色主题", () -> {
-                    if (changeLimeAppearance(!lime && !custom, false)) render(true);
-                })), SPACING_SMALL);
+        ui.add(body, ui.actionRow(ui.quietButton("自定义配色", this::editAppearance)), SPACING_SMALL);
         if (lime || !InterfaceStyle.DEFAULT.equals(ui.style)) {
             ui.add(body, ui.quietButton("恢复默认外观", () -> {
-                if (changeLimeAppearance(false, true)) render(true);
+                if (restoreDefaultAppearance()) render(true);
                 else toast("暂时无法保存外观。");
             }), SPACING_SMALL);
         }
@@ -3531,11 +3588,10 @@ public final class MainActivity extends Activity {
         intakeReply(message, buttons);
     }
 
-    private boolean changeLimeAppearance(boolean enabled, boolean resetStyle) {
-        var style = resetStyle ? InterfaceStyle.DEFAULT : InterfaceStyle.read(getFilesDir().toPath()).withColors(null);
-        try { style.save(getFilesDir().toPath()); }
+    private boolean restoreDefaultAppearance() {
+        try { InterfaceStyle.DEFAULT.save(getFilesDir().toPath()); }
         catch (java.io.IOException unavailable) { return false; }
-        getSharedPreferences("appearance", MODE_PRIVATE).edit().putBoolean("lime", enabled).apply();
+        getSharedPreferences("appearance", MODE_PRIVATE).edit().remove("lime").apply();
         ui = new Paper(this);
         return true;
     }

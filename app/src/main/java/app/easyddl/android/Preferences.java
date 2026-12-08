@@ -57,6 +57,12 @@ final class Preferences {
         return store.edit().putBoolean("notificationIntroShown", true).commit();
     }
 
+    boolean widgetRecommendationHandled() { return store.getBoolean("widgetRecommendationHandled", false); }
+
+    void markWidgetRecommendationHandled() {
+        store.edit().putBoolean("widgetRecommendationHandled", true).apply();
+    }
+
     Intake.Rule rule() {
         synchronized (WEB_SETTINGS) {
             var sources = fromMask(Intake.Source.class, store.getInt("sources", -1));

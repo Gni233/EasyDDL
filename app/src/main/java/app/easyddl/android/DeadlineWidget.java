@@ -28,7 +28,26 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
-public final class DeadlineWidget extends AppWidgetProvider {
+public class DeadlineWidget extends AppWidgetProvider {
+    public static final class Countdown extends DeadlineWidget {}
+    public static final class Next extends DeadlineWidget {}
+
+    enum Style {
+        COUNTDOWN(Countdown.class, R.string.deadline_widget_countdown_preset),
+        NEXT(Next.class, R.string.deadline_widget_single_preset),
+        LIST(DeadlineWidget.class, R.string.deadline_widget_list_preset);
+
+        final Class<? extends DeadlineWidget> receiver;
+        final int label;
+
+        Style(Class<? extends DeadlineWidget> receiver, int label) {
+            this.receiver = receiver;
+            this.label = label;
+        }
+
+        ComponentName component(Context context) { return new ComponentName(context, receiver); }
+    }
+
     static final String OPEN = "app.easyddl.android.OPEN_DEADLINE_WIDGET";
     private static final String REFRESH = "app.easyddl.android.REFRESH_DEADLINE_WIDGET";
     private static final String SCHEME = "easyddl-widget";
@@ -49,10 +68,6 @@ public final class DeadlineWidget extends AppWidgetProvider {
 
     @Override public void onAppWidgetOptionsChanged(Context context, AppWidgetManager manager, int id, Bundle options) {
         refreshFromBroadcast(context);
-    }
-
-    @Override public void onDeleted(Context context, int[] ids) {
-        DeadlineWidgetConfig.removePresets(context, ids);
     }
 
     @Override public void onDisabled(Context context) {
@@ -78,17 +93,23 @@ public final class DeadlineWidget extends AppWidgetProvider {
         }, 200, TimeUnit.MILLISECONDS);
     }
 
-    static ComponentName component(Context context) { return new ComponentName(context, DeadlineWidget.class); }
-
     static boolean placed(Context context) {
-        return AppWidgetManager.getInstance(context).getAppWidgetIds(component(context)).length > 0;
+        var manager = AppWidgetManager.getInstance(context);
+        for (var style : Style.values()) {
+            if (manager.getAppWidgetIds(style.component(context)).length > 0) return true;
+        }
+        return false;
     }
 
     private static void refresh(Context context) {
         try {
             var manager = AppWidgetManager.getInstance(context);
-            var ids = manager.getAppWidgetIds(component(context));
-            if (ids.length == 0) {
+            var widgets = new java.util.EnumMap<Style, int[]>(Style.class);
+            for (var style : Style.values()) {
+                var ids = manager.getAppWidgetIds(style.component(context));
+                if (ids.length > 0) widgets.put(style, ids);
+            }
+            if (widgets.isEmpty()) {
                 var pending = refreshIntent(context, PendingIntent.FLAG_NO_CREATE);
                 if (pending != null) context.getSystemService(AlarmManager.class).cancel(pending);
                 return;
@@ -96,11 +117,12 @@ public final class DeadlineWidget extends AppWidgetProvider {
             var zone = ZoneId.systemDefault();
             long now = System.currentTimeMillis();
             var rows = rows(context, now, zone);
-            for (int id : ids) {
-                int heightDp = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT);
-                manager.updateAppWidget(id, render(context, id, DeadlineWidgetConfig.preset(context, id), heightDp, rows, now, zone));
+            for (var widget : widgets.entrySet()) {
+                var style = widget.getKey();
+                var ids = widget.getValue();
+                manager.updateAppWidget(ids, render(context, style, rows, now, zone));
+                if (style == Style.LIST) manager.notifyAppWidgetViewDataChanged(ids, R.id.deadline_widget_list);
             }
-            manager.notifyAppWidgetViewDataChanged(ids, R.id.deadline_widget_list);
             scheduleBoundaryRefresh(context, rows, now, zone);
         } catch (RuntimeException unavailable) {
             Log.w("EasyDdl", "Desktop deadline widget update failed: " + unavailable.getClass().getSimpleName());
@@ -129,14 +151,12 @@ public final class DeadlineWidget extends AppWidgetProvider {
         return WidgetAgenda.nextThree(candidates, now, zone);
     }
 
-    static RemoteViews render(Context context, int widgetId, DeadlineWidgetConfig.Preset preset, int heightDp,
-                              List<WidgetAgenda.Row> rows, long now, ZoneId zone) {
+    private static RemoteViews render(Context context, Style style, List<WidgetAgenda.Row> rows, long now, ZoneId zone) {
         var view = new RemoteViews(context.getPackageName(), R.layout.deadline_widget);
         var openAgenda = openItem(context, null);
         view.setOnClickPendingIntent(R.id.deadline_widget_heading, openAgenda);
-        view.setOnClickPendingIntent(R.id.deadline_widget_settings, DeadlineWidgetConfig.open(context, widgetId));
         String countdown = WidgetAgenda.countdown(rows, now, zone);
-        boolean featured = preset.featured(heightDp) && !rows.isEmpty();
+        boolean featured = style == Style.COUNTDOWN && !rows.isEmpty();
         view.setTextViewText(R.id.deadline_widget_countdown, countdown);
         view.setViewVisibility(R.id.deadline_widget_countdown, featured || countdown.isEmpty() ? View.INVISIBLE : View.VISIBLE);
         view.setViewVisibility(R.id.deadline_widget_countdown_panel, featured ? View.VISIBLE : View.GONE);
@@ -148,7 +168,7 @@ public final class DeadlineWidget extends AppWidgetProvider {
         }
         view.setOnClickPendingIntent(R.id.deadline_widget_empty, openAgenda);
         view.setViewVisibility(R.id.deadline_widget_empty, rows.isEmpty() ? View.VISIBLE : View.GONE);
-        boolean list = preset == DeadlineWidgetConfig.Preset.LIST && !rows.isEmpty();
+        boolean list = style == Style.LIST && !rows.isEmpty();
         boolean single = !list && !featured && !rows.isEmpty();
         view.setViewVisibility(R.id.deadline_widget_list, list ? View.VISIBLE : View.GONE);
         view.setViewVisibility(R.id.deadline_widget_single, single ? View.VISIBLE : View.GONE);
