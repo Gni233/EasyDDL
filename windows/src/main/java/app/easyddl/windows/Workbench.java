@@ -305,6 +305,9 @@ public final class Workbench {
     private final java.util.EnumMap<WorkBrief.Section, Component> workSections = new java.util.EnumMap<>(WorkBrief.Section.class);
     private Process workContentRead;
     private String workContentAddress;
+    private static final long WORK_CONTENT_RETRY = java.time.Duration.ofMinutes(5).toMillis();
+    private final Map<String, Long> workContentAttempts = new HashMap<>();
+    private final Timer workContentTimer = new Timer(6_000, event -> preloadWorkContent());
     private final Timer syncTimer = new Timer(3500, event -> {
         checkPendingWebsite();
         refreshDueFeeds();
@@ -521,6 +524,8 @@ public final class Workbench {
         catch (IOException unavailable) { status.setText("课程连接状态暂时无法保存。"); }
         courseTimer.setInitialDelay(6500);
         courseTimer.start();
+        workContentTimer.setInitialDelay(700);
+        workContentTimer.start();
         deviceSync.start();
         updates.start();
         if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
@@ -2326,7 +2331,7 @@ public final class Workbench {
         if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
         Item item = inbox.item(selected);
         if (inlineAssignment != null) inlineAssignment.followSelection(embeddedAssignment(item) ? item.link() : null);
-        loadWorkContent(item);
+        boolean readingWorkContent = loadWorkContent(item);
         if (item == null) {
             if (recoveredView != null) {
                 if (previousCompleted.isEmpty()) add(pane, label(AgendaSelection.RECOVERED_MISSING, 16, MUTED, false), 0);
@@ -2437,7 +2442,7 @@ public final class Workbench {
             for (Component button : management.getComponents()) button.setFont(font(CAPTION_SIZE, false));
             if (item.kind() == Kind.HOMEWORK) addWorkDetail(pane, item);
             if (missingWorkContent(item)) {
-                add(pane, label(workContentRead == null ? "暂未读到作业正文。" : "正在读取作业正文…", 12, MUTED, false), 6);
+                add(pane, label(readingWorkContent ? "正在读取作业正文…" : "暂未读到作业正文。", 12, MUTED, false), 6);
             } else if (item.kind() == Kind.HOMEWORK && item.workDetail() == null
                     && (item.link() == null || item.general().status().sourceClosed())) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
@@ -2704,15 +2709,47 @@ public final class Workbench {
         return embeddedAssignment(item) && (item.workDetail() == null || !item.workDetail().brief().hasAssignmentContent(item.title()));
     }
 
-    private void loadWorkContent(Item item) {
-        boolean uncheckedFiles = embeddedAssignment(item) && item.workDetail() != null
+    private static boolean needsWorkContent(Item item) {
+        return missingWorkContent(item) || embeddedAssignment(item) && item.workDetail() != null
                 && !WorkAttachments.scanned(item.workDetail().attachments());
-        var provider = item == null ? null : Provider.forAssignment(item.link());
-        String address = provider != null && provider.core().active() && (missingWorkContent(item) || uncheckedFiles) ? item.link() : null;
-        if (java.util.Objects.equals(workContentAddress, address)) return;
-        stopWorkContent();
+    }
+
+    private boolean canReadWorkContent(Item item, long now) {
+        if (!needsWorkContent(item)) return false;
+        var provider = Provider.forAssignment(item.link());
+        Long attempted = workContentAttempts.get(CourseLinks.assignmentKey(item.link()));
+        return provider != null && provider.core().active() && (attempted == null || now < attempted
+                || now - attempted >= WORK_CONTENT_RETRY);
+    }
+
+    private boolean loadWorkContent(Item item) {
+        if (item != null && java.util.Objects.equals(workContentAddress, item.link()) && workContentRead != null) return true;
+        long now = System.currentTimeMillis();
+        if (!canReadWorkContent(item, now)) return false;
+        return workContentRead != null || startWorkContent(item, now);
+    }
+
+    private void preloadWorkContent() {
+        if (firstRun || !frame.isDisplayable() || workContentRead != null || courseRun != null || returnReview != null) return;
+        long now = System.currentTimeMillis();
+        workContentAttempts.values().removeIf(at -> now < at || now - at >= WORK_CONTENT_RETRY);
+        var providers = readyCourseProviders().stream().filter(this::tracksCourseAssignments)
+                .filter(provider -> courseSync.canResume(provider) && !chaoxing.assignmentOpen(provider)).toList();
+        if (providers.isEmpty()) return;
+        inbox.items().stream().filter(item -> !item.done() && !item.submitted() && canReadWorkContent(item, now)
+                        && providers.contains(Provider.forAssignment(item.link())))
+                .filter(item -> deadlineStatus(item, point(item), now) != Timeline.DeadlineStatus.PAST)
+                .min(java.util.Comparator.<Item>comparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
+                        .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                        .thenComparing(java.util.Comparator.comparingLong(Item::updated).reversed()))
+                .ifPresent(item -> startWorkContent(item, now));
+    }
+
+    private boolean startWorkContent(Item item, long now) {
+        String address = item.link();
+        String key = CourseLinks.assignmentKey(address);
+        workContentAttempts.put(key, now);
         workContentAddress = address;
-        if (address == null) return;
         try {
             var process = ChaoxingConnect.openAssignmentContent(inbox.directory(), address);
             workContentRead = process;
@@ -2725,16 +2762,26 @@ public final class Workbench {
                 SwingUtilities.invokeLater(() -> apply(() -> {
                     if (workContentRead != process || !frame.isDisplayable()) return;
                     workContentRead = null;
+                    workContentAddress = null;
                     var current = inbox.item(item.id());
-                    if (current == null || CourseLinks.assignmentMatch(CourseLinks.assignmentKey(address),
-                            CourseLinks.assignmentKey(current.link())) != 2) return;
-                    if (result != null && (result.work().hasAssignmentContent(current.title()) || !result.work().attachments().isBlank())
-                            && inbox.setWorkDetail(current.id(), new DesktopInbox.WorkDetail(result))) {
-                        previewChanged(agendaPosition());
-                    } else if (current.id() == selected) detail();
+                    if (current != null && CourseLinks.assignmentMatch(key, CourseLinks.assignmentKey(current.link())) == 2) {
+                        boolean selectedWork = current.id() == selected;
+                        if (result != null && (CoursePreviews.available(result.work(), current.title())
+                                || WorkAttachments.scanned(result.work().attachments()) || result.deadline() != null)
+                                && inbox.setWorkDetail(current.id(), new DesktopInbox.WorkDetail(result))) {
+                            var updated = inbox.item(current.id());
+                            if (selectedWork || !java.util.Objects.equals(inbox.deadlineBasis(current, itemRoster),
+                                    inbox.deadlineBasis(updated, itemRoster))) previewChanged(agendaPosition());
+                        } else if (selectedWork) detail();
+                    }
+                    if (frame.isShowing() && workspace.is(WorkbenchPages.Page.AGENDA)) loadWorkContent(inbox.item(selected));
                 }));
             });
-        } catch (IOException unavailable) { }
+            return true;
+        } catch (IOException unavailable) {
+            workContentAddress = null;
+            return false;
+        }
     }
 
     private void stopWorkContent() {
@@ -8733,6 +8780,7 @@ public final class Workbench {
         reminderTimer.stop();
         homeworkTimer.stop();
         courseTimer.stop();
+        workContentTimer.stop();
         deviceSync.stop();
         notifications.stop();
         if (inlineAssignment != null) inlineAssignment.close();

@@ -62,7 +62,7 @@ final class AssignmentHost {
         private static boolean load() {
             try {
                 String override = System.getProperty("easyddl.assignment.host");
-                Path library = override == null ? WindowsBridge.program().resolveSibling("EasyDdlAssignmentHost.dll") : Path.of(override);
+                Path library = override == null ? WindowsBridge.program().resolveSibling("EasyDDLAssignmentHost.dll") : Path.of(override);
                 System.load(Path.of(System.getProperty("java.home"), "bin", "jawt.dll").toString());
                 System.load(library.toAbsolutePath().toString());
                 return true;

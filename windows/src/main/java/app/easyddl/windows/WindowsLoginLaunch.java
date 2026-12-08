@@ -51,11 +51,11 @@ final class WindowsLoginLaunch {
 
     String unavailableReason() {
         return packaged ? "当前 MSIX 安装暂不支持登录 Windows 后自动运行。"
-                : "只有便携版 EasyDdl.exe 支持登录 Windows 后自动运行。";
+                : "只有便携版 EasyDDL.exe 支持登录 Windows 后自动运行。";
     }
 
     String launchCommand() {
-        if (executable == null) throw new IllegalStateException("无法定位 EasyDdl.exe。");
+        if (executable == null) throw new IllegalStateException("无法定位 EasyDDL.exe。");
         return "\"" + executable + "\" --background";
     }
 

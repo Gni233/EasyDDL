@@ -69,7 +69,7 @@ function Confirm-QaPortable([string] $Path, [string] $SignedPath, [string[]] $Ja
     $zip = $null
     try {
         $zip = [IO.Compression.ZipArchive]::new($file, [IO.Compression.ZipArchiveMode]::Read, $true)
-        $null = Get-QaEntry $zip 'EasyDdl/app/EasyDdl.cfg' 64KB
+        $null = Get-QaEntry $zip 'EasyDdl/app/EasyDDL.cfg' 64KB
         foreach ($name in $Jars) { $null = Get-QaEntry $zip "EasyDdl/$name" 16MB }
         Confirm-WindowsPackages $Path $SignedPath $Version $SignerThumbprint
     } finally {
@@ -85,9 +85,9 @@ $jarNames = @('app/easyddl.jar', 'app/json-20251224.jar', 'app/jsoup-1.24.1.jar'
     'app/commonmark-ext-gfm-tables-0.27.1.jar')
 $optionalNames = @{
     Manifest = 'AppxManifest.xml'
-    Launcher = 'app/EasyDdl.cfg'
-    Bridge = 'EasyDdlBridge.exe'
-    AssignmentHost = 'EasyDdlAssignmentHost.dll'
+    Launcher = 'app/EasyDDL.cfg'
+    Bridge = 'EasyDDLBridge.exe'
+    AssignmentHost = 'EasyDDLAssignmentHost.dll'
     CourseScripts = @('chaoxing-assignments.js', 'chaoxing-courses.js', 'chaoxing-work-detail.js', 'chaoxing-work-previews.js')
 }
 $requested = @($Payload | ForEach-Object { $optionalNames[$_] } | Select-Object -Unique)
@@ -106,12 +106,12 @@ try {
     $package.Position = 0
     $archive = [IO.Compression.ZipArchive]::new($package, [IO.Compression.ZipArchiveMode]::Read, $true)
     $null = Get-QaEntry $archive 'AppxManifest.xml' 64KB
-    $null = Get-QaEntry $archive 'app/EasyDdl.cfg' 64KB
+    $null = Get-QaEntry $archive 'app/EasyDDL.cfg' 64KB
     [xml] $manifest = Read-PackageText $archive 'AppxManifest.xml'
     $identity = $manifest.Package.Identity
     if ($identity.Name -cne 'EasyDdl.Workbench' -or $identity.Version -cne "$Version.0" -or
             $identity.ProcessorArchitecture -cne 'x64' -or
-            ((Read-PackageText $archive 'app/EasyDdl.cfg') -split '\r?\n') -cnotcontains "java-options=-Deasyddl.version=$Version") {
+            ((Read-PackageText $archive 'app/EasyDDL.cfg') -split '\r?\n') -cnotcontains "java-options=-Deasyddl.version=$Version") {
         throw 'The Windows package identity, architecture or launcher version differs from the requested version.'
     }
     if (@($archive.Entries | Where-Object FullName -imatch '^app/[^/]+\.jar$').Count -ne $jarNames.Count) {

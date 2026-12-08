@@ -34,7 +34,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.166'
+$version = '0.5.167'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -140,7 +140,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icon.' }
 
     $packageArgs = @(
-        '--type', 'app-image', '--name', 'EasyDdl', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
+        '--type', 'app-image', '--name', 'EasyDDL', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
         '--main-jar', 'easyddl.jar', '--main-class', 'app.easyddl.windows.Workbench', '--icon', $icoPath,
         '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Deasyddl.version=$version",
         '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
@@ -148,8 +148,8 @@ try {
     & $jpackage @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
 
-    $appDir = Join-Path $imageDir 'EasyDdl'
-    $bridge = Join-Path $appDir 'EasyDdlBridge.exe'
+    $appDir = Join-Path $imageDir 'EasyDDL'
+    $bridge = Join-Path $appDir 'EasyDDLBridge.exe'
     $nativeDir = Join-Path $PSScriptRoot 'native'
     $nativeSources = @(Get-ChildItem -LiteralPath $nativeDir -Filter '*.cs' -File | ForEach-Object FullName)
     $webViewFiles = @('lib/net462/Microsoft.Web.WebView2.Core.dll', 'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
@@ -185,7 +185,7 @@ try {
         @('shared', 'ucrt', 'um' | ForEach-Object { Join-Path $sdkIncludes $_ })
     $hostLibraries = @((Join-Path $VCTools 'lib/x64'), (Join-Path $sdkLibraries 'um/x64'), (Join-Path $sdkLibraries 'ucrt/x64'))
     $hostArguments = @('/nologo', '/LD', '/O2', '/MT', ('/Fo' + (Join-Path $work 'AssignmentHost.obj')),
-        ('/Fe' + (Join-Path $appDir 'EasyDdlAssignmentHost.dll'))) +
+        ('/Fe' + (Join-Path $appDir 'EasyDDLAssignmentHost.dll'))) +
         @($hostIncludes | ForEach-Object { '/I' + $_ }) +
         @((Join-Path $nativeDir 'AssignmentHost.c'), (Join-Path $Jdk 'lib/jawt.lib'), 'user32.lib', 'dwmapi.lib', '/link',
             ('/IMPLIB:' + (Join-Path $work 'AssignmentHost.lib'))) +
@@ -194,7 +194,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows assignment host.' }
 
     $zip = Join-Path $work "easyddl-win-x64-$version.zip"
-    Compress-Archive -LiteralPath $appDir -DestinationPath $zip -CompressionLevel Optimal
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        # Existing portable updaters require this exact ZIP prefix.
+        foreach ($file in Get-ChildItem -LiteralPath $appDir -File -Recurse) {
+            $path = $file.FullName.Substring($appDir.Length + 1).Replace('\', '/')
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, "EasyDdl/$path",
+                [IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally { $archive.Dispose() }
     [xml] $packageManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Raw
     $packageManifest.Package.Identity.Version = "$version.0"
     $appxManifest = Join-Path $appDir 'AppxManifest.xml'
@@ -227,7 +236,7 @@ try {
     $files = [ordered] @{}
     if ($SigningThumbprint) { $files[[IO.Path]::GetFileName($publicCert)] = $publicCert }
     foreach ($file in @($zip, $msix)) { $files[[IO.Path]::GetFileName($file)] = $file }
-    if ($KeepAppImage) { Write-Output (Join-Path $appDir 'EasyDdl.exe') }
+    if ($KeepAppImage) { Write-Output (Join-Path $appDir 'EasyDDL.exe') }
     foreach ($art in (Publish-VerifiedPackages $deliveryTarget $files)) {
         "Package: $($art.Path) (SHA-256 $($art.Hash))" | Add-Content -LiteralPath $deliveryLog
         Write-Output $art.Path

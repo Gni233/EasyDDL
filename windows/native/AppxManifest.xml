@@ -20,7 +20,7 @@
         <Resource Language="en-US" />
     </Resources>
     <Applications>
-        <Application Id="Workbench" Executable="EasyDdl.exe" EntryPoint="Windows.FullTrustApplication">
+        <Application Id="Workbench" Executable="EasyDDL.exe" EntryPoint="Windows.FullTrustApplication">
             <uap:VisualElements DisplayName="EasyDDL" Description="学生作业截止日期工具"
                 BackgroundColor="transparent" Square150x150Logo="assets\Square150x150Logo.png"
                 Square44x44Logo="assets\Square44x44Logo.png" />

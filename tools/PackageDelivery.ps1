@@ -129,8 +129,8 @@ function Confirm-WindowsPackages([string] $Portable, [string] $Msix, [string] $V
             throw 'The Windows notification package identity or version differs from the current build.'
         }
         $versionOption = "java-options=-Deasyddl.version=$Version"
-        if (((Read-PackageText $portableZip 'EasyDdl/app/EasyDdl.cfg') -split '\r?\n') -cnotcontains $versionOption -or
-                ((Read-PackageText $msixZip 'app/EasyDdl.cfg') -split '\r?\n') -cnotcontains $versionOption) {
+        if (((Read-PackageText $portableZip 'EasyDdl/app/EasyDDL.cfg') -split '\r?\n') -cnotcontains $versionOption -or
+                ((Read-PackageText $msixZip 'app/EasyDDL.cfg') -split '\r?\n') -cnotcontains $versionOption) {
             throw 'The Windows launcher version differs from the current build.'
         }
         $signedJars = @($msixZip.Entries | Where-Object FullName -cmatch '^app/[^/]+\.jar$')

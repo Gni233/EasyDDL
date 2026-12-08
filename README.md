@@ -49,7 +49,7 @@ Windows 和 Android 都可以从系统通知收录 QQ、微信消息。Android �
 
 ### Windows
 
-1. 将 Windows x64 体验包完整解压到一个文件夹，再打开 `EasyDdl/EasyDdl.exe`。课程登录和作答使用 Microsoft Edge WebView2 运行时。
+1. 将 Windows x64 体验包完整解压到一个文件夹，再打开 `EasyDDL.exe`。课程登录和作答使用 Microsoft Edge WebView2 运行时。
 2. 首次打开，点「汇入课程作业」，在应用内登录国科大在线。
 3. 想收集群聊作业，在「汇入」里设置 QQ / 微信范围，或在「群聊同步」里按需补收聊天历史。
 4. 若要自动收集 QQ、微信的系统通知，使用 Windows 11 通知版 MSIX，从开始菜单打开 EasyDDL，再授权通知访问。

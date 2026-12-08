@@ -180,7 +180,7 @@ final class WindowsBridge {
         if (override != null && !override.isBlank()) return Path.of(override);
         try {
             Path jar = Path.of(WindowsBridge.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            return jar.getParent().getParent().resolve("EasyDdlBridge.exe");
+            return jar.getParent().getParent().resolve("EasyDDLBridge.exe");
         } catch (URISyntaxException | RuntimeException invalid) {
             throw new IOException("无法定位EasyDDL Windows 接入组件。");
         }
