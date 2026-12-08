@@ -59,6 +59,8 @@ public final class CoursePageActivity extends Activity {
     private boolean campusHandoffQueued;
     private volatile CampusPortal campusPortal;
     private boolean automaticStarted;
+    private boolean catalogHandoffStarted;
+    private int loginProbe;
     private boolean refreshEntry;
     private boolean resolvingDiscovery;
     private boolean visible;
@@ -218,7 +220,10 @@ public final class CoursePageActivity extends Activity {
                 if (attachmentId != null && detailScript != null && app.easyddl.core.CoursePreviews.assignmentContentPage(address, url)) {
                     openAttachment(url, pageGeneration, 0);
                 }
-                if (connecting) discoverAfterLogin(url, 0);
+                if (loginOnly() && CourseLinks.ucasCourseHome(url)) {
+                    view.evaluateJavascript(UCAS_PERSONAL_SPACE, null);
+                }
+                if (connecting) discoverAfterLogin(url);
                 if (refreshEntry && discovery == null) startDiscovery(false);
             }
         });
@@ -266,6 +271,8 @@ public final class CoursePageActivity extends Activity {
         loadingAddress = null;
         failedAddress = null;
         automaticStarted = false;
+        catalogHandoffStarted = false;
+        loginProbe++;
         entryProblem.setVisibility(View.GONE);
         openEntry();
     }
@@ -315,7 +322,8 @@ public final class CoursePageActivity extends Activity {
                 if (followCampusHandoff(view, target)) return;
                 boolean waiting = sawHandoff || result != null && result.optBoolean("waiting");
                 if (attempt < 8) findCampusHandoff(view, generation, attempt + 1, waiting);
-                else if (waiting) showEntryProblem("校园登录已返回，但课程平台暂未接续。可以重新打开入口。");
+                else if (waiting && loginOnly() && !catalogHandoffStarted) openCampusCatalog(false);
+                else if (waiting) showEntryProblem("校园登录已返回，但课程平台暂未接续。可点击「同步课程」重试。");
             });
         }, attempt == 0 ? 100 : 450);
     }
@@ -345,6 +353,21 @@ public final class CoursePageActivity extends Activity {
             })(document, 0)
             """;
 
+    private static final String UCAS_PERSONAL_SPACE = """
+            (() => {
+              if (location.origin !== 'https://mooc.ucas.edu.cn' || !/^\\/portal\\/?$/.test(location.pathname)
+                  || window.easyDdlCourseSpace) return;
+              window.easyDdlCourseSpace = true;
+              window.addEventListener('click', event => {
+                const link = event.target.closest?.('a, button, [role=button]');
+                if (!link || link.textContent.trim() !== '个人空间') return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                location.assign('https://mooc.ucas.edu.cn/courselist/mycourse');
+              }, true);
+            })()
+            """;
+
     @Override protected void onSaveInstanceState(Bundle saved) {
         super.onSaveInstanceState(saved);
         if (page != null) page.saveState(saved);
@@ -357,11 +380,12 @@ public final class CoursePageActivity extends Activity {
         if (provider == null) return;
         CourseSyncJob.beginInteractive(this, this, provider);
         if (returnReviewRemembered) CourseReturnReviews.ensurePending(this, -1, address);
-        if (connecting && page != null && !pageLoadFailed && CourseLinks.studyPage(page.getUrl())) discoverAfterLogin(page.getUrl(), 0);
+        if (connecting && page != null && !pageLoadFailed && CourseLinks.studyPage(page.getUrl())) discoverAfterLogin(page.getUrl());
     }
 
     @Override protected void onStop() {
         visible = false;
+        loginProbe++;
         if (discovery != null) {
             discoveryGeneration++;
             discovery.close();
@@ -387,6 +411,7 @@ public final class CoursePageActivity extends Activity {
 
     @Override public void onBackPressed() {
         if (draft != null) draft.confirmLeave(this::finish);
+        else if (connecting) finish();
         else if (page != null && page.canGoBack()) page.goBack();
         else finish();
     }
@@ -432,24 +457,45 @@ public final class CoursePageActivity extends Activity {
         }, attempt == 0 ? 0 : 600);
     }
 
-    private void discoverAfterLogin(String url, int attempt) {
+    private void discoverAfterLogin(String url) {
+        discoverAfterLogin(url, 0, ++loginProbe);
+    }
+
+    private void discoverAfterLogin(String url, int attempt, int probe) {
         if (!visible || automaticStarted || discovery != null || !provider.accepts(url) || !CourseLinks.studyPage(url)) return;
         var rule = new Preferences(this).rule();
-        if (!CourseSync.needed(rule, provider, new CourseSync(this).reviewCourses(rule, provider))) return;
+        if (!loginOnly() && !CourseSync.needed(rule, provider, new CourseSync(this).reviewCourses(rule, provider))) return;
         try {
             String script = CourseSync.asset(this, "chaoxing-courses.js").replace("__EASYDDL_ACTION__", "list");
             page.postDelayed(() -> {
-                if (!visible || isDestroyed() || isFinishing() || pageLoadFailed || automaticStarted || !url.equals(page.getUrl())) return;
+                if (!currentLoginProbe(url, probe) || automaticStarted) return;
                 page.evaluateJavascript(CourseDiscovery.frames(script, true), raw -> {
-                    if (!visible || isDestroyed() || pageLoadFailed || !url.equals(page.getUrl())) return;
+                    if (!currentLoginProbe(url, probe)) return;
                     var catalog = CourseDiscovery.object(raw);
                     if (catalog != null && loginOnly() && catalog.optString("state").equals("list")) {
                         returnAfterLogin();
+                    } else if (catalog != null && loginOnly() && catalog.optString("state").equals("portal")
+                            && !catalogHandoffStarted) {
+                        openCampusCatalog(false);
                     } else if (catalog != null && !loginOnly()) startDiscovery(false);
-                    else if (attempt < 7) discoverAfterLogin(url, attempt + 1);
+                    else if (attempt < 7) discoverAfterLogin(url, attempt + 1, probe);
+                    else if (loginOnly()) showEntryProblem("暂未读到课程目录。可点击「同步课程」重试或返回应用。");
                 });
             }, 700);
         } catch (java.io.IOException unavailable) { toast("无法读取课程列表"); }
+    }
+
+    private boolean currentLoginProbe(String url, int probe) {
+        return visible && !isDestroyed() && !isFinishing() && !pageLoadFailed
+                && probe == loginProbe && url.equals(page.getUrl());
+    }
+
+    private void openCampusCatalog(boolean requested) {
+        catalogHandoffStarted = true;
+        loginProbe++;
+        CookieManager.getInstance().flush();
+        if (requested) toast("正在打开国科大在线课程目录…");
+        page.loadUrl(provider.catalog);
     }
 
     private boolean loginOnly() {
@@ -470,8 +516,10 @@ public final class CoursePageActivity extends Activity {
         if (!visible || !provider.active()) return;
         if (loginOnly()) {
             String current = page.getUrl();
-            if (!pageLoadFailed && provider.accepts(current) && CourseLinks.studyPage(current)) discoverAfterLogin(current, 0);
-            else if (requested) toast("请先完成国科大在线登录。");
+            if (!pageLoadFailed && CourseLinks.catalogPage(current)) {
+                if (requested) toast("正在核对课程目录…");
+                discoverAfterLogin(current);
+            } else openCampusCatalog(requested);
             return;
         }
         if (!currentRecovery()) {

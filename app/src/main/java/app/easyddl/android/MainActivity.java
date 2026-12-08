@@ -148,6 +148,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService draftReader = Executors.newSingleThreadExecutor();
     private Paper ui;
+    private AndroidUpdates updates;
     private Preferences preferences;
     private InboxStore store;
     private CourseSummaryDrafts courseDrafts;
@@ -475,6 +476,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         ui = new Paper(this);
+        updates = new AndroidUpdates(this);
         preferences = new Preferences(this);
         // Only a genuinely empty install with no previous inbox should see the first-use screen.
         boolean existingInbox = getDatabasePath("easyddl-inbox.db").exists();
@@ -627,6 +629,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        updates.resume();
         resumed = true;
         IntakeCheckAll.observe(report -> {
             if (isFinishing() || isDestroyed()) return;
@@ -740,6 +743,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        updates.close();
         courseMedia.close();
         cancelIntakeRequest();
         if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
@@ -2681,6 +2685,7 @@ public final class MainActivity extends Activity {
                 else toast("暂时无法保存外观。");
             }), SPACING_SMALL);
         }
+        ui.add(body, updates.settings(ui), SPACING_LARGE);
         ui.add(body, sourceSection, SPACING_LARGE);
         ui.add(body, rulesSection, SPACING_LARGE);
         ui.add(body, devicesSection, SPACING_LARGE);

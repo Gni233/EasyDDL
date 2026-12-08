@@ -104,6 +104,11 @@ public final class CourseLinks {
                 .matches(".*/courselist/(?:mycourse|courselist)(?:[./].*)?");
     }
 
+    public static boolean ucasCourseHome(String address) {
+        URI url = https(address);
+        return url != null && UCAS_COURSES.equalsIgnoreCase(url.getHost()) && url.getPath().matches("/portal/?");
+    }
+
     public static String secureCourseTarget(String address) {
         if (coursePage(address)) return address;
         if (address == null || address.length() > 4096) return null;

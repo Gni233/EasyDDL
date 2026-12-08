@@ -25,6 +25,7 @@ import app.easyddl.core.SourceStatistics;
 import app.easyddl.core.SyncRules;
 import app.easyddl.core.IntakeExamples;
 import app.easyddl.core.InterfaceStyle;
+import app.easyddl.core.UpdateSession;
 import app.easyddl.core.IntakeFeedback;
 import app.easyddl.core.IntakeProbe;
 import app.easyddl.core.ScopeAdjustment;
@@ -349,6 +350,8 @@ public final class Workbench {
     private record CourseWindow(Provider provider, CourseRecovery recovery, Consumer<String> feedback) {}
     private CourseWindow queuedCourseWindow;
     private ReturnReview returnReview;
+    private final WindowsUpdates updates;
+    private UpdateSession.InstallAction installationAfterExit;
     private final List<Runnable> itemAnswerUpdates = new ArrayList<>();
 
     Workbench(DesktopInbox inbox, ZoneId zone) {
@@ -358,6 +361,7 @@ public final class Workbench {
     private Workbench(DesktopInbox inbox, ZoneId zone, DesktopAppearance appearance) {
         this.inbox = inbox;
         this.appearance = appearance;
+        this.updates = new WindowsUpdates(inbox.directory(), this::exitForUpdate, status::setText);
         this.onboarding = new OnboardingState(inbox.directory());
         this.loginLaunch = WindowsLoginLaunch.current();
         this.firstRun = onboarding.shouldShow(Files.exists(inbox.directory().resolve("inbox.properties")));
@@ -399,6 +403,8 @@ public final class Workbench {
         String appData = System.getenv("LOCALAPPDATA");
         Path defaultDirectory = appData == null ? Path.of(System.getProperty("user.home"), ".easyddl") : Path.of(appData, "EasyDdl");
         Path directory = Path.of(System.getProperty("easyddl.data", defaultDirectory.toString()));
+        if ((args.length == 0 || background)
+                && PortableUpdates.forward(directory, System.getProperty("easyddl.version", ""), background)) return;
         var appearance = DesktopAppearance.read(directory);
         var profile = InterfaceStyle.read(directory);
         var palette = profile.palette(appearance.palette());
@@ -425,9 +431,11 @@ public final class Workbench {
                         try {
                             owned.close();
                         } catch (IOException ignored) {}
+                        app.installAfterExit();
                     }
                 });
                 app.show(background);
+                PortableUpdates.recordStarted(directory, System.getProperty("easyddl.version", ""));
             } catch (IOException failure) {
                 if (channel != null) {
                     try {
@@ -508,6 +516,7 @@ public final class Workbench {
         courseTimer.setInitialDelay(6500);
         courseTimer.start();
         deviceSync.start();
+        updates.start();
         if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
     }
 
@@ -703,6 +712,7 @@ public final class Workbench {
         add(general, appearanceSettings(), SPACING_SMALL);
         add(general, desktopCardSettings(), SPACING_SMALL);
         add(general, backgroundSettings(), SPACING_SMALL);
+        add(general, updates.settings(), SPACING_SMALL);
         var examples = settingsCard("示例数据");
         var demo = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         demo.add(button("载入示例", false, event -> sample()));
@@ -8490,6 +8500,22 @@ public final class Workbench {
         if (frame.isDisplayable()) inlineAssignment.requestExit(chaoxing.hasUnsavedAssignment(), frame::dispose);
     }
 
+    private void exitForUpdate(UpdateSession.InstallAction install) {
+        if (!frame.isDisplayable()) return;
+        inlineAssignment.requestExit(chaoxing.hasUnsavedAssignment(), () -> {
+            installationAfterExit = install;
+            frame.dispose();
+        });
+    }
+
+    private void installAfterExit() {
+        if (installationAfterExit == null) return;
+        try { installationAfterExit.open(); }
+        catch (IOException | RuntimeException unavailable) {
+            JOptionPane.showMessageDialog(null, "暂时无法启动安装。重新打开 EasyDDL 后可重试。", "软件更新", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
     private void notice(String title, String message) {
         status.setText(title + " · " + message);
         status.setForeground(GREEN);
@@ -8497,6 +8523,7 @@ public final class Workbench {
     }
 
     private void shutdown() {
+        updates.close();
         stopWorkContent();
         if (trayMenu != null) trayMenu.dispose();
         desktopDeadlineCard.stop();
