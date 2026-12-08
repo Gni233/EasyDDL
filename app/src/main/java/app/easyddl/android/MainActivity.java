@@ -36,6 +36,8 @@ import app.easyddl.core.ModelUsage;
 import app.easyddl.core.Timeline;
 import app.easyddl.core.CourseLinks;
 import app.easyddl.core.CourseMedia;
+import app.easyddl.core.CoursePreviews;
+import app.easyddl.core.Feedback;
 import app.easyddl.core.CourseLinks.Provider;
 import app.easyddl.core.CourseChecks;
 import app.easyddl.core.CourseDeadlineReview;
@@ -149,6 +151,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService draftReader = Executors.newSingleThreadExecutor();
     private Paper ui;
     private AndroidUpdates updates;
+    private FeedbackDialog feedback;
     private Preferences preferences;
     private InboxStore store;
     private CourseSummaryDrafts courseDrafts;
@@ -160,6 +163,7 @@ public final class MainActivity extends Activity {
     private boolean onboardingActive;
     private CourseContentReader assignmentContent;
     private String assignmentContentAddress;
+    private boolean assignmentContentNeedsLogin;
     private boolean assignmentContentLoading;
     private SummaryAnswer summaryAnswer;
     private long expandedDraftArchive = -1;
@@ -487,7 +491,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         ui = new Paper(this);
-        updates = new AndroidUpdates(this);
+        updates = new AndroidUpdates(this, this::showUpdateIfReady);
         preferences = new Preferences(this);
         // Only a genuinely empty install with no previous inbox should see the first-use screen.
         boolean existingInbox = getDatabasePath("easyddl-inbox.db").exists();
@@ -661,7 +665,18 @@ public final class MainActivity extends Activity {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) showWidgetRecommendation();
+        if (focused) {
+            showWidgetRecommendation();
+            showUpdateIfReady();
+        }
+    }
+
+    private void showUpdateIfReady() {
+        if (resumed && !onboardingActive && !settingsOpen && hasWindowFocus() && !isFinishing()
+                && !isDestroyed() && widgetRecommendation == null && assignmentPane == null
+                && (summaryAnswer == null || !summaryAnswer.input.hasFocus())) {
+            updates.showNotice(ui, this::openUpdateSettings);
+        }
     }
 
     private void completeOnboarding() {
@@ -675,6 +690,7 @@ public final class MainActivity extends Activity {
         checkWidgetRecommendation();
         render(false);
         if (action != null) action.run();
+        else main.post(this::showUpdateIfReady);
     }
 
     @Override protected void onPause() {
@@ -688,6 +704,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == FeedbackDialog.PICK_IMAGES) {
+            if (feedback != null) feedback.picked(result, data);
+            return;
+        }
         if (request == CourseMediaViews.SAVE_DOCUMENT) {
             courseMedia.saveResult(result, data);
             return;
@@ -762,6 +782,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         updates.close();
+        if (feedback != null) feedback.close();
         courseMedia.close();
         cancelIntakeRequest();
         if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
@@ -1230,6 +1251,13 @@ public final class MainActivity extends Activity {
                 new android.graphics.Rect(0, 0, card.getWidth(), card.getHeight()), true));
     }
 
+    private void openUpdateSettings() {
+        openSettingsPage();
+        var card = root.findViewWithTag(AndroidUpdates.CARD_TAG);
+        if (card != null) card.post(() -> card.requestRectangleOnScreen(
+                new android.graphics.Rect(0, 0, card.getWidth(), card.getHeight()), true));
+    }
+
     private void showSourceHealth(LinearLayout body) {
         SourceHealthScreen.add(ui, body, SourceHealthScreen.read(this), store.updateCount(), IntakeCheckAll.checking(), sourceCheckFeedback,
                 new SourceHealthScreen.Actions(this::checkAllSources, () -> {
@@ -1333,30 +1361,30 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, LinkRouter.COURSE_WORK);
     }
 
-    private boolean missingAssignmentContent(InboxStore.Entry entry) {
-        if (!CourseAssignmentPane.supports(entry)) return false;
-        var detail = store.workDetail(entry);
-        return detail == null || !detail.brief().hasAssignmentContent(entry.title());
+    private boolean missingAssignmentContent(InboxStore.Entry entry, InboxStore.WorkDetail detail) {
+        return detail == null || !CoursePreviews.available(detail.brief(), entry.title());
     }
 
     private void loadAssignmentContent(InboxStore.Entry entry) {
-        var cached = CourseAssignmentPane.supports(entry) ? store.workDetail(entry) : null;
+        boolean supported = CourseContentReader.supports(entry);
+        var cached = supported ? store.workDetail(entry) : null;
         boolean uncheckedFiles = cached != null && !WorkAttachments.scanned(cached.attachments());
-        var provider = entry == null ? null : CourseSync.provider(entry.link());
-        String address = provider != null && provider.active() && (missingAssignmentContent(entry) || uncheckedFiles) ? entry.link() : null;
+        String address = supported && (missingAssignmentContent(entry, cached) || uncheckedFiles) ? entry.link() : null;
         if (java.util.Objects.equals(assignmentContentAddress, address)) return;
         stopAssignmentContent();
         assignmentContentAddress = address;
         if (address == null) return;
         try {
-            assignmentContent = new CourseContentReader(this, address, entry.title(), detail -> {
+            assignmentContent = new CourseContentReader(this, address, entry.title(), result -> {
+                var reader = assignmentContent;
                 Runnable updated = () -> {
-                    if (!address.equals(assignmentContentAddress)) return;
+                    if (assignmentContent != reader || !address.equals(assignmentContentAddress)) return;
                     assignmentContentLoading = false;
+                    assignmentContentNeedsLogin = result.loginRequired();
                     if (resumed && openedId == entry.id()) render(true);
                 };
-                if (detail == null) updated.run();
-                else CourseSync.saveAssignmentContent(this, entry.id(), address, detail, updated);
+                if (result.detail() == null) updated.run();
+                else CourseSync.saveAssignmentContent(this, entry.id(), address, result.detail(), updated);
             });
             assignmentContentLoading = true;
             assignmentContent.start();
@@ -1371,6 +1399,7 @@ public final class MainActivity extends Activity {
         assignmentContent = null;
         assignmentContentAddress = null;
         assignmentContentLoading = false;
+        assignmentContentNeedsLogin = false;
     }
 
     private void continueAssignment(InboxStore.Entry entry, SummaryAnswer answer, String action) {
@@ -2510,9 +2539,19 @@ public final class MainActivity extends Activity {
                 addWorkSection(body, WorkBrief.Section.PROMPTS, brief.displayPrompts());
                 addWorkAttachments(body, entry, brief);
             }
-            if (missingAssignmentContent(entry)) {
-                ui.add(body, ui.text(assignmentContentLoading ? "正在读取作业正文…" : "暂未读到作业正文。",
-                        12, ui.colors.muted(), false), 6);
+            if (CourseContentReader.supports(entry) && missingAssignmentContent(entry, work)) {
+                String message = assignmentContentLoading ? "正在读取作业正文…"
+                        : assignmentContentNeedsLogin ? "登录课程平台后可读取作业正文。" : "暂未读到作业正文。";
+                ui.add(body, ui.text(message, 12, ui.colors.muted(), false), 6);
+                if (!assignmentContentLoading) {
+                    var retry = assignmentContentNeedsLogin
+                            ? ui.quietButton("登录课程平台", () -> LinkRouter.connect(this, CourseSync.provider(entry.link())))
+                            : ui.quietButton("重新读取", () -> {
+                                stopAssignmentContent();
+                                render(true);
+                            });
+                    ui.add(body, ui.actionRow(retry), 4);
+                }
             }
         }
         if (answer != null) {
@@ -2854,6 +2893,7 @@ public final class MainActivity extends Activity {
             }), SPACING_SMALL);
         }
         ui.add(body, updates.settings(ui), SPACING_LARGE);
+        ui.add(body, ui.actionRow(ui.quietButton(Feedback.INVITATION, this::openFeedback)), SPACING_SMALL);
         ui.add(body, sourceSection, SPACING_LARGE);
         ui.add(body, rulesSection, SPACING_LARGE);
         ui.add(body, devicesSection, SPACING_LARGE);
@@ -6707,6 +6747,12 @@ public final class MainActivity extends Activity {
         ScrollView wrapper = new ScrollView(this);
         wrapper.addView(body);
         return wrapper;
+    }
+
+    private void openFeedback() {
+        if (feedback != null) return;
+        feedback = new FeedbackDialog(this, ui, field("描述一下你遇到的问题", "", 4), () -> feedback = null);
+        feedback.show();
     }
 
     private EditText field(String hint, String initial, int lines) {

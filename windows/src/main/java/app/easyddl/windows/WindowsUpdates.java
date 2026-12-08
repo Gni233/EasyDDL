@@ -5,10 +5,14 @@ import app.easyddl.core.UpdateSession;
 
 import java.awt.Desktop;
 import java.awt.FlowLayout;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.nio.file.Path;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.swing.JButton;
 import javax.swing.JLabel;
+import javax.swing.JFrame;
 import javax.swing.JPanel;
 import javax.swing.JProgressBar;
 import javax.swing.SwingUtilities;
@@ -19,21 +23,27 @@ import static app.easyddl.core.VisualMetrics.*;
 
 final class WindowsUpdates implements AutoCloseable {
     private final Path data;
+    private final JFrame frame;
     private final boolean packaged = PortableUpdates.packaged();
     private final String version = System.getProperty("easyddl.version", "");
     private final UpdateSession update;
     private final Consumer<UpdateSession.InstallAction> restart;
-    private final Consumer<String> available;
+    private final BooleanSupplier canShowNotice;
+    private final Runnable openSettings;
     private final Timer checks;
+    private final WindowAdapter focus = new WindowAdapter() {
+        @Override public void windowGainedFocus(WindowEvent event) { SwingUtilities.invokeLater(WindowsUpdates.this::showNotice); }
+    };
     private JLabel message;
     private JButton primary, refresh, notes;
     private JProgressBar progress;
-    private String announced;
-
-    WindowsUpdates(Path data, Consumer<UpdateSession.InstallAction> restart, Consumer<String> available) {
+    WindowsUpdates(Path data, JFrame frame, Consumer<UpdateSession.InstallAction> restart,
+                   BooleanSupplier canShowNotice, Runnable openSettings) {
         this.data = data;
+        this.frame = frame;
         this.restart = restart;
-        this.available = available;
+        this.canShowNotice = canShowNotice;
+        this.openSettings = openSettings;
         var kind = packaged ? ReleaseUpdates.Kind.WINDOWS_NOTIFICATIONS : ReleaseUpdates.Kind.WINDOWS_PORTABLE;
         update = new UpdateSession(UpdateSession.directory(data), kind, version, SwingUtilities::invokeLater, this::render);
         checks = new Timer(60 * 60 * 1000, event -> update.check(true));
@@ -41,7 +51,18 @@ final class WindowsUpdates implements AutoCloseable {
     }
 
     void start() {
-        if (ReleaseUpdates.validVersion(version)) checks.start();
+        if (ReleaseUpdates.validVersion(version)) {
+            frame.addWindowFocusListener(focus);
+            checks.start();
+        }
+    }
+
+    void showNotice() {
+        if (!frame.isShowing() || !frame.isFocused() || !canShowNotice.getAsBoolean()) return;
+        var release = update.takeNotice(data);
+        if (release == null) return;
+        var message = SettingsView.status("版本 " + release.version() + " 已发布。");
+        if (SettingsView.dialog(frame, "EasyDDL 有新版", message, 1, "稍后", "查看更新") == 1) openSettings.run();
     }
 
     JPanel settings() {
@@ -77,10 +98,7 @@ final class WindowsUpdates implements AutoCloseable {
 
     private void render(UpdateSession.Screen state) {
         boolean found = state.release() != null;
-        if (found && !state.busy() && !state.release().version().equals(announced)) {
-            announced = state.release().version();
-            available.accept("EasyDDL " + announced + " 可在设置中更新。");
-        }
+        if (found && !state.busy()) SwingUtilities.invokeLater(this::showNotice);
         if (message == null) return;
         boolean downloading = state.phase() == UpdateSession.Phase.DOWNLOADING;
         message.setText(state.message());
@@ -94,6 +112,7 @@ final class WindowsUpdates implements AutoCloseable {
 
     @Override public void close() {
         checks.stop();
+        frame.removeWindowFocusListener(focus);
         update.close();
     }
 }

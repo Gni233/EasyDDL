@@ -12,6 +12,7 @@ if (localBuildRun != null) {
 
 def githubClient = providers.gradleProperty('easyddlGithubAppClientId').orElse(providers.environmentVariable('EASYDDL_GITHUB_APP_CLIENT_ID')).getOrElse('')
 def githubSlug = providers.gradleProperty('easyddlGithubAppSlug').orElse(providers.environmentVariable('EASYDDL_GITHUB_APP_SLUG')).getOrElse('')
+def feedbackUrl = providers.environmentVariable('EASYDDL_FEEDBACK_URL').getOrElse('')
 if (!githubClient && !githubSlug) {
     def registration = new Properties()
     def sharedConfig = rootProject.layout.projectDirectory.file('core/src/main/resources/github-sync.properties')
@@ -31,10 +32,11 @@ android {
         applicationId 'app.easyddl.android'
         minSdk 26
         targetSdk 35
-        versionCode 275
-        versionName '0.5.168'
+        versionCode 276
+        versionName '0.5.169'
         buildConfigField 'String', 'GITHUB_SYNC_CLIENT', '"' + githubClient + '"'
         buildConfigField 'String', 'GITHUB_SYNC_SLUG', '"' + githubSlug + '"'
+        buildConfigField 'String', 'FEEDBACK_URL', groovy.json.JsonOutput.toJson(feedbackUrl)
     }
 
     buildFeatures { buildConfig = true }

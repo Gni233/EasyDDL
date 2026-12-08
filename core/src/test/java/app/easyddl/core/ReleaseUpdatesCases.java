@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 public final class ReleaseUpdatesCases {
     public static void main(String[] args) throws Exception {
@@ -44,7 +46,42 @@ public final class ReleaseUpdatesCases {
                 require(!ReleaseUpdates.verified(temporary, expected), "a corrupted package cannot be installed");
             }
         } finally { Files.deleteIfExists(temporary); }
-        System.out.println("PASS formal release selection, package and origin isolation, progress, and checksum rejection");
+        automaticNotice(catalog, expected, android);
+        System.out.println("PASS formal releases, package isolation and checksum, and persistent automatic notices");
+    }
+
+    private static void automaticNotice(JSONArray catalog, ReleaseUpdates.Release expected, ReleaseUpdates.Release android) throws Exception {
+        var directory = Files.createTempDirectory("easyddl-release-notice-");
+        var cache = directory.resolve("release-list.json");
+        var notice = directory.resolve("update-notice-windows_portable.txt");
+        try {
+            Files.writeString(cache, catalog.toString());
+            var completed = new LinkedBlockingQueue<UpdateSession.Screen>();
+            try (var session = new UpdateSession(directory, expected.kind(), "0.5.100", Runnable::run, completed::add)) {
+                session.check(true);
+                require(completed.poll(5, TimeUnit.SECONDS).phase() == UpdateSession.Phase.CHECKING, "automatic check starts");
+                require(completed.poll(5, TimeUnit.SECONDS).phase() == UpdateSession.Phase.AVAILABLE, "a newer stable release is available");
+                require(!Files.exists(notice), "no notice is consumed until the UI can show it");
+                require(expected.equals(session.takeNotice(directory)) && session.takeNotice(directory) == null,
+                        "foreground consumes the notice once");
+            }
+            try (var session = new UpdateSession(directory, expected.kind(), "0.5.100", Runnable::run, completed::add)) {
+                session.check(true);
+                completed.poll(5, TimeUnit.SECONDS);
+                require(completed.poll(5, TimeUnit.SECONDS).phase() == UpdateSession.Phase.AVAILABLE
+                        && session.takeNotice(directory) == null, "returning to the same release does not repeat a popup");
+            }
+            try (var session = new UpdateSession(directory, android.kind(), android.version(), Runnable::run, completed::add)) {
+                session.check(true);
+                completed.poll(5, TimeUnit.SECONDS);
+                require(completed.poll(5, TimeUnit.SECONDS).phase() == UpdateSession.Phase.CURRENT
+                        && session.takeNotice(directory) == null, "the current release has no popup");
+            }
+        } finally {
+            Files.deleteIfExists(notice);
+            Files.deleteIfExists(cache);
+            Files.deleteIfExists(directory);
+        }
     }
 
     private static JSONObject record(ReleaseUpdates.Release release) {

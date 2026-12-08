@@ -370,7 +370,9 @@ public final class Workbench {
     private Workbench(DesktopInbox inbox, ZoneId zone, DesktopAppearance appearance) {
         this.inbox = inbox;
         this.appearance = appearance;
-        this.updates = new WindowsUpdates(inbox.directory(), this::exitForUpdate, status::setText);
+        this.updates = new WindowsUpdates(inbox.directory(), frame, this::exitForUpdate,
+                () -> !firstRun && (settingsWindow == null || !settingsWindow.isShowing()),
+                () -> openSettings(SettingsView.Group.GENERAL));
         this.onboarding = new OnboardingState(inbox.directory());
         this.loginLaunch = WindowsLoginLaunch.current();
         this.firstRun = onboarding.shouldShow(Files.exists(inbox.directory().resolve("inbox.properties")));
@@ -650,6 +652,7 @@ public final class Workbench {
         firstRun = false;
         showAgendaPage();
         if (action != null) SwingUtilities.invokeLater(action);
+        else SwingUtilities.invokeLater(updates::showNotice);
     }
 
     private void watchGitHubReturn(java.awt.Window window) {
@@ -726,6 +729,8 @@ public final class Workbench {
         add(general, desktopCardSettings(), SPACING_SMALL);
         add(general, backgroundSettings(), SPACING_SMALL);
         add(general, updates.settings(), SPACING_SMALL);
+        add(general, quietButton(app.easyddl.core.Feedback.INVITATION,
+                event -> WindowsFeedback.show(settingsOwner())), SPACING_SMALL);
         var examples = settingsCard("示例数据");
         var demo = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         demo.add(button("载入示例", false, event -> sample()));

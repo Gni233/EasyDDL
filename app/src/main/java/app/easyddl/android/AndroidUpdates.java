@@ -4,6 +4,7 @@ import app.easyddl.core.ReleaseUpdates;
 import app.easyddl.core.UpdateSession;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -27,17 +28,22 @@ import java.util.Arrays;
 import static app.easyddl.core.VisualMetrics.*;
 
 final class AndroidUpdates implements AutoCloseable {
+    static final String CARD_TAG = "software-update-card";
     private final Activity activity;
     private final UpdateSession update;
     private boolean awaitingPermission;
+    private AlertDialog notice;
     private TextView message;
     private Button primary, refresh, notes;
     private ProgressBar progress;
 
-    AndroidUpdates(Activity activity) {
+    AndroidUpdates(Activity activity, Runnable considerNotice) {
         this.activity = activity;
         update = new UpdateSession(UpdatePackageProvider.directory(activity), ReleaseUpdates.Kind.ANDROID,
-                BuildConfig.VERSION_NAME, activity::runOnUiThread, this::render);
+                BuildConfig.VERSION_NAME, activity::runOnUiThread, state -> {
+                    render(state);
+                    if (state.release() != null && !state.busy()) considerNotice.run();
+                });
     }
 
     void resume() {
@@ -49,6 +55,7 @@ final class AndroidUpdates implements AutoCloseable {
 
     LinearLayout settings(Paper ui) {
         var card = ui.panel(ui.colors.surface());
+        card.setTag(CARD_TAG);
         ui.add(card, ui.text("软件更新", SECTION_SIZE, ui.colors.ink(), true), 0);
         message = ui.text("", CAPTION_SIZE, ui.colors.muted(), false);
         progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
@@ -67,6 +74,20 @@ final class AndroidUpdates implements AutoCloseable {
         ui.add(card, ui.actionRow(primary, refresh, notes), SPACING_SMALL);
         render(update.screen());
         return card;
+    }
+
+    void showNotice(Paper ui, Runnable openSettings) {
+        if (notice != null) return;
+        var release = update.takeNotice(activity.getFilesDir().toPath());
+        if (release == null) return;
+        notice = new AlertDialog.Builder(activity).setTitle("EasyDDL 有新版")
+                .setMessage("版本 " + release.version() + " 已发布。")
+                .setNegativeButton("稍后", null)
+                .setPositiveButton("查看更新", (dialog, choice) -> openSettings.run())
+                .create();
+        notice.setOnDismissListener(dialog -> notice = null);
+        notice.show();
+        ui.styleSettingsDialog(notice);
     }
 
     @SuppressWarnings("deprecation")
@@ -121,5 +142,8 @@ final class AndroidUpdates implements AutoCloseable {
         notes.setVisibility(available ? View.VISIBLE : View.GONE);
     }
 
-    @Override public void close() { update.close(); }
+    @Override public void close() {
+        update.close();
+        if (notice != null) notice.dismiss();
+    }
 }

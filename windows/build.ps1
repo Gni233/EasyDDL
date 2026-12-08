@@ -34,7 +34,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.168'
+$version = '0.5.169'
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -145,6 +145,12 @@ try {
         '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Deasyddl.version=$version",
         '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
     )
+    if ($env:EASYDDL_FEEDBACK_URL) {
+        if ($env:EASYDDL_FEEDBACK_URL -notmatch '^https://[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9/_-]+$') {
+            throw 'EASYDDL_FEEDBACK_URL must be an HTTPS endpoint.'
+        }
+        $packageArgs += @('--java-options', "-Deasyddl.feedback.url=$($env:EASYDDL_FEEDBACK_URL)")
+    }
     & $jpackage @packageArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
 

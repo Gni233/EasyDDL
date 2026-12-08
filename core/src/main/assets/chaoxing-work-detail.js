@@ -41,8 +41,12 @@
     const frames = container => [...container.querySelectorAll('iframe.attach-iframe[filename][objectid]')].filter(visibleIn(container));
     const address = new URL(preview ? preview.url : location.href);
     if (openAttachment) {
-        const match = [...new Set(content.flatMap(frames))].find(frame => frameInfo(frame, address)?.objectId === openAttachment);
-        const widget = match?.contentDocument?.querySelector('.attach');
+        const match = [...new Set(content.flatMap(frames))].find(frame => {
+            const file = frameInfo(frame, address);
+            return file && file.objectId === openAttachment;
+        });
+        const document = match && match.contentDocument;
+        const widget = document && document.querySelector('.attach');
         if (!widget || widget.getAttribute('data') !== openAttachment) return false;
         match.scrollIntoView({block:'center'});
         widget.click();
@@ -252,9 +256,10 @@
             if (!file) continue;
             const {name, objectId} = file;
             const embed = preview ? null : frame.contentDocument;
-            const attachment = embed?.querySelector('.attach');
+            const attachment = embed && embed.querySelector('.attach');
             if (!preview && !attachment) pendingFrames = true;
-            const rawSize = attachment?.querySelector('.dataSize')?.textContent.trim() || '';
+            const sizeNode = attachment && attachment.querySelector('.dataSize');
+            const rawSize = sizeNode ? sizeNode.textContent.trim() : '';
             const shortSize = /^(\d+(?:\.\d+)?)([KMGT])$/i.exec(rawSize);
             const size = shortSize ? shortSize[1] + ' ' + shortSize[2].toUpperCase() + 'B'
                 : (rawSize.match(fileSize) || [])[1] || '';

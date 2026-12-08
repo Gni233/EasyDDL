@@ -1,7 +1,10 @@
 package app.easyddl.core;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -54,6 +57,8 @@ public final class UpdateSession implements AutoCloseable {
     });
     private final Consumer<Screen> changed;
     private Screen screen = new Screen(Phase.IDLE, null, 0, "");
+    private boolean announceAutomatically;
+    private String lastNotice;
     private boolean closed;
 
     public UpdateSession(Path directory, ReleaseUpdates.Kind kind, String version, Executor ui, Consumer<Screen> changed) {
@@ -67,16 +72,40 @@ public final class UpdateSession implements AutoCloseable {
     public static Path directory(Path cache) { return cache.resolve("updates"); }
     public Screen screen() { return screen; }
 
+    /** Called when the app can show a foreground update notice. */
+    public ReleaseUpdates.Release takeNotice(Path data) {
+        var release = screen.release();
+        if (closed || !announceAutomatically || release == null || screen.busy()) return null;
+        announceAutomatically = false;
+        if (lastNotice != null && !ReleaseUpdates.newer(release.version(), lastNotice)) return null;
+        lastNotice = release.version();
+        var remembered = data.resolve("update-notice-" + kind.name().toLowerCase(Locale.ROOT) + ".txt");
+        try {
+            if (Files.exists(remembered) && Files.size(remembered) <= 32) {
+                String previous = new String(Files.readAllBytes(remembered), StandardCharsets.UTF_8).trim();
+                if (ReleaseUpdates.validVersion(previous) && !ReleaseUpdates.newer(release.version(), previous)) return null;
+            }
+            Files.write(remembered, release.version().getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+            // The in-memory version still prevents repeated notices in this session.
+        }
+        return release;
+    }
+
     public void check(boolean automatic) {
         if (closed || screen.busy()) return;
+        if (!automatic) announceAutomatically = false;
         var previous = screen;
         show(Phase.CHECKING, previous.release(), 0, "");
         worker.execute(() -> {
             try {
                 var release = ReleaseUpdates.check(directory, kind, version, automatic);
                 boolean cached = release != null && ReleaseUpdates.verified(directory.resolve(release.fileName()), release);
-                post(() -> show(release == null ? Phase.CURRENT : cached ? Phase.READY : Phase.AVAILABLE,
-                        release, cached ? release.bytes() : 0, ""));
+                post(() -> {
+                    announceAutomatically = automatic && release != null;
+                    show(release == null ? Phase.CURRENT : cached ? Phase.READY : Phase.AVAILABLE,
+                            release, cached ? release.bytes() : 0, "");
+                });
             } catch (IOException | RuntimeException failure) {
                 post(() -> show(previous.phase(), previous.release(), previous.received(),
                         automatic ? previous.feedback() : "暂时无法检查更新，请稍后重试。"));
