@@ -3507,7 +3507,8 @@ public final class MainActivity extends Activity {
                 var checked = UcasLecturePortal.compare(pages, request, System.currentTimeMillis());
                 var reviewed = checked.result();
                 if (!request.importItems() || reviewed.free().isEmpty()) {
-                    var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title()).toList();
+                    var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title())
+                            .collect(java.util.stream.Collectors.toList());
                     campusReply(checked.status() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)), followUp);
                     return;
                 }
