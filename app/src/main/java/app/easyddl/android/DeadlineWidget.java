@@ -152,13 +152,25 @@ public class DeadlineWidget extends AppWidgetProvider {
     }
 
     private static RemoteViews render(Context context, Style style, List<WidgetAgenda.Row> rows, long now, ZoneId zone) {
-        var view = new RemoteViews(context.getPackageName(), R.layout.deadline_widget);
+        var view = new RemoteViews(context.getPackageName(),
+                style == Style.NEXT ? R.layout.deadline_widget_next : R.layout.deadline_widget);
         var openAgenda = openItem(context, null);
         view.setOnClickPendingIntent(R.id.deadline_widget_heading, openAgenda);
         String countdown = WidgetAgenda.countdown(rows, now, zone);
         boolean featured = style == Style.COUNTDOWN && !rows.isEmpty();
         view.setTextViewText(R.id.deadline_widget_countdown, countdown);
         view.setViewVisibility(R.id.deadline_widget_countdown, featured || countdown.isEmpty() ? View.INVISIBLE : View.VISIBLE);
+        view.setOnClickPendingIntent(R.id.deadline_widget_empty, openAgenda);
+        view.setViewVisibility(R.id.deadline_widget_empty, rows.isEmpty() ? View.VISIBLE : View.GONE);
+        if (style == Style.NEXT) {
+            view.setViewVisibility(R.id.deadline_widget_single, rows.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!rows.isEmpty()) {
+                var row = rows.get(0);
+                bindRow(context, view, row);
+                view.setOnClickPendingIntent(R.id.deadline_widget_single, openItem(context, row.ref()));
+            }
+            return view;
+        }
         view.setViewVisibility(R.id.deadline_widget_countdown_panel, featured ? View.VISIBLE : View.GONE);
         if (featured) {
             var first = rows.get(0);
@@ -166,21 +178,12 @@ public class DeadlineWidget extends AppWidgetProvider {
             view.setTextViewText(R.id.deadline_widget_featured_title, first.title());
             view.setOnClickPendingIntent(R.id.deadline_widget_countdown_panel, openItem(context, first.ref()));
         }
-        view.setOnClickPendingIntent(R.id.deadline_widget_empty, openAgenda);
-        view.setViewVisibility(R.id.deadline_widget_empty, rows.isEmpty() ? View.VISIBLE : View.GONE);
         boolean list = style == Style.LIST && !rows.isEmpty();
-        boolean single = !list && !featured && !rows.isEmpty();
         view.setViewVisibility(R.id.deadline_widget_list, list ? View.VISIBLE : View.GONE);
-        view.setViewVisibility(R.id.deadline_widget_single, single ? View.VISIBLE : View.GONE);
         if (list) {
             view.setRemoteAdapter(R.id.deadline_widget_list, new Intent(context, DeadlineWidgetRows.class));
             view.setPendingIntentTemplate(R.id.deadline_widget_list,
                     PendingIntent.getActivity(context, 0, openIntent(context), PendingIntent.FLAG_MUTABLE));
-        }
-        if (single) {
-            var row = rows.get(0);
-            bindRow(context, view, row);
-            view.setOnClickPendingIntent(R.id.deadline_widget_single, openItem(context, row.ref()));
         }
         return view;
     }
