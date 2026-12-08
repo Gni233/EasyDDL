@@ -12,6 +12,8 @@ import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
@@ -75,6 +77,9 @@ final class FloatingNavigation extends JPanel {
             @Override public void mouseMoved(MouseEvent event) { follow(event); }
             @Override public void mouseDragged(MouseEvent event) { follow(event); }
             @Override public void mouseExited(MouseEvent event) { follow(event); }
+            @Override public void mousePressed(MouseEvent event) {
+                destinations.values().forEach(button -> button.showKeyboardFocus(false));
+            }
         };
         addMouseListener(pointer);
         addMouseMotionListener(pointer);
@@ -274,6 +279,7 @@ final class FloatingNavigation extends JPanel {
         private final RoundRectangle2D.Double badgeShape = new RoundRectangle2D.Double();
         private String badgeText = "";
         private int badgeTextWidth;
+        private boolean keyboardFocused;
         private double magnification;
         private double velocity;
 
@@ -289,7 +295,23 @@ final class FloatingNavigation extends JPanel {
             setRequestFocusEnabled(false);
             setRolloverEnabled(true);
             setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            addFocusListener(new FocusAdapter() {
+                @Override public void focusGained(FocusEvent event) {
+                    showKeyboardFocus(switch (event.getCause()) {
+                        case TRAVERSAL, TRAVERSAL_FORWARD, TRAVERSAL_BACKWARD, TRAVERSAL_UP, TRAVERSAL_DOWN -> true;
+                        default -> false;
+                    });
+                }
+
+                @Override public void focusLost(FocusEvent event) { showKeyboardFocus(false); }
+            });
             addActionListener(event -> action.run());
+        }
+
+        private void showKeyboardFocus(boolean visible) {
+            if (keyboardFocused == visible) return;
+            keyboardFocused = visible;
+            repaint();
         }
 
         boolean approach(double target, double seconds) {
@@ -355,7 +377,8 @@ final class FloatingNavigation extends JPanel {
                     g.setComposite(composite);
                 }
             }
-            if (hasFocus()) {
+            boolean showFocus = keyboardFocused && hasFocus();
+            if (showFocus) {
                 g.setColor(Theme.MUTED);
                 g.setStroke(GLYPH_STROKE);
                 g.draw(focusRing);
@@ -370,7 +393,7 @@ final class FloatingNavigation extends JPanel {
                 g.draw(glyph);
                 g.setTransform(transform);
             }
-            if (model.isRollover() || hasFocus() && Double.isNaN(pointerX)) {
+            if (model.isRollover() || showFocus && Double.isNaN(pointerX)) {
                 g.setFont(CAPTION);
                 var metrics = g.getFontMetrics();
                 int textWidth = metrics.stringWidth(getText());
