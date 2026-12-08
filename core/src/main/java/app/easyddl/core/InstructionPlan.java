@@ -91,6 +91,13 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
             Pattern.CASE_INSENSITIVE);
     private static final Pattern HTTP = Pattern.compile("http://[^\\s\\p{Z}<>“”\"，。；、！？]+", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_FILTER = Pattern.compile("^\\s*(?:并(?:且)?\\s*)?(?:关键词|包含|不限关键词|清除关键词|排除|屏蔽)");
+    private static final Pattern RULE_REQUEST = Pattern.compile(
+            "标题(?:都|采用|使用|改|加|用|按|格式)|置顶|排序|排在|排到|排前面|排后面|靠前|靠后|格式|事项规则|默认提醒"
+            + "|(?:提前|截止(?:时间)?前|到期前)[^。！？!?，,]{0,18}(?:提醒|分钟|小时|天)"
+            + "|(?:不要|不用|别|关闭|取消)[^。！？!?，,]{0,10}提醒"
+            + "|(?:只收|不收|排除|屏蔽|关键词)"
+            + "|(?:汇入|接入|同步|收录)[^。！？!?，,]{0,24}(?:所有|本学期|以后|持续|每天|每周|自动)"
+            + "|(?:以后|持续|每天|每周|自动)[^。！？!?，,]{0,24}(?:汇入|收录|提醒)");
     private static final Pattern QUOTED_EXCLUSION = Pattern.compile(
             "^(?:(?:并且?|同时)\\s*)?(?:排除|屏蔽)\\s*(?:(?:正文|内容|标题)(?:里|中)?\\s*)?(?:(?:包含|含有|含)\\s*)?"
                     + "(?<word>「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")(?:的(?:作业|报名(?:通知)?|事项|内容|消息|通知))?$");
@@ -412,6 +419,12 @@ public record InstructionPlan(Snapshot before, ModelRules.Draft intake, String i
 
     public static boolean readyForSuggestions(String input) {
         return input.isBlank() || input.equals(INTAKE_EXAMPLE);
+    }
+
+    /** Whether the user's own words ask for a persistent intake, title, order or reminder rule. */
+    public static boolean requestsRulePlan(String text) {
+        String plain = Intake.normalize(text);
+        return !plain.isEmpty() && RULE_REQUEST.matcher(plain).find();
     }
 
     public static InstructionPlan intakeOnly(Snapshot before, ModelRules.Draft draft, String instruction) {

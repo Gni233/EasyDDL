@@ -18,6 +18,7 @@ public final class SourceStatisticsCases {
         healthDoesNotDependOnNewIntake();
         unknownHistoryRemainsVisible();
         daylightSavingDoesNotShiftTheDays();
+        healthTermsMatchBothPlatforms();
         System.out.println("PASS source statistics: real intake dates, deduplication, honest coverage, automatic health and local calendar");
     }
 
@@ -97,6 +98,15 @@ public final class SourceStatisticsCases {
         require(summary.weekOriginals() == 1 && summary.sources().get("course").days().get(5).originals() == 2
                 && summary.sources().get("course").days().getLast().originals() == 1,
                 "both occurrences of the repeated local hour remain in Sunday's count");
+    }
+
+    private static void healthTermsMatchBothPlatforms() {
+        require(SourceStatistics.Health.HEALTHY.label.equals("正常")
+                        && SourceStatistics.Health.CHECKING.label.equals("检查中")
+                        && SourceStatistics.Health.ATTENTION.label.equals("需处理")
+                        && SourceStatistics.Health.PAUSED.label.equals("已暂停")
+                        && SourceStatistics.Health.UNKNOWN.label.equals("待检查"),
+                "both platforms share one state word per health");
     }
 
     private static SourceStatistics.Connection connection(String key) {

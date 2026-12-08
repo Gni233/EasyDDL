@@ -2179,6 +2179,17 @@ final class InboxStore extends SQLiteOpenHelper {
         return find(getReadableDatabase(), "id", Long.toString(id));
     }
 
+    /** Finds an item by id, following a merge forward so old notifications and widgets still open it. */
+    Entry findOrMerged(long id) {
+        var entry = find(id);
+        if (entry != null) return entry;
+        try (var row = getReadableDatabase().rawQuery("SELECT " + ENTRY_COLUMNS + " FROM entries WHERE id = ("
+                + "SELECT v.entry_id FROM item_merges m JOIN evidence v ON v.fingerprint = m.fingerprint "
+                + "WHERE m.old_id = ? LIMIT 1)", new String[]{Long.toString(id)})) {
+            return row.moveToFirst() ? entry(row) : null;
+        }
+    }
+
     Entry exactAssignment(String address) {
         var provider = CourseSync.provider(address);
         String key = CourseLinks.assignmentKey(address);
@@ -3914,6 +3925,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     void delete(long id) {
         getWritableDatabase().delete("entries", "id = ?", new String[]{Long.toString(id)});
+        Reminders.dismiss(context, id);
         changed();
         Reminders.deadlineEvidenceChanged(context);
     }

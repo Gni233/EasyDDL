@@ -501,7 +501,10 @@ public final class NotificationCapture extends NotificationListenerService {
                 if (!attached.getAsBoolean()) return;
                 boolean current = preferences.withNotificationScope(source, scope, () -> {
                     try { save(store, payload); }
-                    catch (RuntimeException error) { Log.w("EasyDdl", "Could not save a notification: " + error.getClass().getSimpleName()); }
+                    catch (RuntimeException error) {
+                        preferences.recordNotificationSaveFailure();
+                        Log.w("EasyDdl", "Could not save a notification: " + error.getClass().getSimpleName());
+                    }
                 });
                 if (!current) return;
             }
@@ -529,6 +532,7 @@ public final class NotificationCapture extends NotificationListenerService {
                     try { store.captureAppNotification(binding, payload.origin, payload.text, payload.at, null, payload.approvalEnvelope); }
                     catch (RuntimeException error) {
                         saved[0] = false;
+                        preferences.recordNotificationSaveFailure();
                         Log.w("EasyDdl", "Could not save an application notification.");
                     }
                 });

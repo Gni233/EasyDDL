@@ -14,11 +14,14 @@ final class WorkbenchPages extends JLayeredPane {
 
     enum Page { AGENDA, INTAKE, SOURCES }
 
+    private static final String ONBOARDING = "ONBOARDING";
+
     private final EnumSet<Page> installed = EnumSet.noneOf(Page.class);
     private final CardLayout layout = new CardLayout();
     private final JPanel workspace = new JPanel(layout);
     private final FloatingNavigation navigation;
     private Page current;
+    private boolean onboarding;
 
     WorkbenchPages(FloatingNavigation navigation, JComponent agenda) {
         this.navigation = navigation;
@@ -45,12 +48,35 @@ final class WorkbenchPages extends JLayeredPane {
         navigation.setBounds(left, getHeight() - height - bottom, width, height);
     }
 
-    boolean is(Page page) { return current == page; }
+    boolean is(Page page) { return !onboarding && current == page; }
+
+    /** Shows the first-run card without adding it to the main navigation. */
+    void showOnboarding(JComponent content) {
+        if (!hasOnboarding()) {
+            var view = new JPanel(new BorderLayout());
+            view.setName(ONBOARDING);
+            view.setBackground(Theme.PAPER);
+            view.add(content);
+            workspace.add(view, ONBOARDING);
+        }
+        onboarding = true;
+        layout.show(workspace, ONBOARDING);
+        navigation.setVisible(false);
+    }
+
+    private boolean hasOnboarding() {
+        for (var component : workspace.getComponents()) {
+            if (component instanceof JPanel view && ONBOARDING.equals(view.getName())) return true;
+        }
+        return false;
+    }
 
     void show(Page page, JComponent content) {
-        if (page == current) return;
+        if (page == current && !onboarding) return;
         if (!installed.contains(page)) install(page, content);
         current = page;
+        onboarding = false;
+        navigation.setVisible(true);
         layout.show(workspace, page.name());
         navigation.select(switch (page) {
             case AGENDA -> FloatingNavigation.Destination.ITEMS;

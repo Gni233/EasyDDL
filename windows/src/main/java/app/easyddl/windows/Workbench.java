@@ -155,6 +155,7 @@ import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.Scrollable;
@@ -192,6 +193,8 @@ public final class Workbench {
     private final DesktopAppearance appearance;
     private final JFrame frame = new JFrame("EasyDDL");
     private final DesktopDeadlineCard desktopDeadlineCard;
+    private JPanel desktopCardPrompt;
+    private boolean recommendationTried;
     private JButton desktopCardToggle;
     private JCheckBox desktopCardPin;
     private JLabel desktopCardState;
@@ -228,10 +231,28 @@ public final class Workbench {
     private final JPanel inboxActions = row(PAPER, FlowLayout.RIGHT);
     private final JPanel recoveredActions = row(PAPER, FlowLayout.RIGHT);
     private final FloatingNavigation navigation = new FloatingNavigation(this::openItems, this::draft, this::openSources);
+    private final OnboardingState onboarding;
+    private final WindowsLoginLaunch loginLaunch;
+    private boolean firstRun;
     private WorkbenchPages workspace;
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton checkAllButton = checkButton();
     private final JButton settingsButton = button("设置", false, event -> openSettings());
+    private final JButton headerMore = moreButton(event -> {
+        var anchor = (JButton) event.getSource();
+        headerMenu(checkAllButton.isEnabled(), choice -> checkAllSources(), choice -> openSettings())
+                .show(anchor, 0, anchor.getHeight() + 4);
+    });
+
+    static JPopupMenu headerMenu(boolean checkEnabled, java.awt.event.ActionListener checkAll,
+                                 java.awt.event.ActionListener settings) {
+        var menu = roundedMenu();
+        var check = menuAction("检查全部", checkAll);
+        check.setEnabled(checkEnabled);
+        menu.add(check);
+        menu.add(menuAction("设置", settings));
+        return menu;
+    }
     private final JPanel dateAxis = panel(PAPER);
     private final JPanel dateSlice = new JPanel(null);
     private final JPanel dateStrip = new JPanel(null) {
@@ -337,6 +358,9 @@ public final class Workbench {
     private Workbench(DesktopInbox inbox, ZoneId zone, DesktopAppearance appearance) {
         this.inbox = inbox;
         this.appearance = appearance;
+        this.onboarding = new OnboardingState(inbox.directory());
+        this.loginLaunch = WindowsLoginLaunch.current();
+        this.firstRun = onboarding.shouldShow(Files.exists(inbox.directory().resolve("inbox.properties")));
         this.model = new DesktopModel(inbox.directory());
         this.courseMedia = new CourseMediaPane(inbox.directory(), status::setText);
         this.applicationNotices = new WindowsApplicationNotices(inbox);
@@ -349,7 +373,8 @@ public final class Workbench {
         this.zone = zone;
         this.chaoxing = new ChaoxingConnect(zone);
         this.desktopDeadlineCard = new DesktopDeadlineCard(frame, inbox.directory(),
-                this::desktopCardEntries, this::openDesktopCardItem, this::updateDesktopCardSettings);
+                this::desktopCardEntries, this::openDesktopCardItem, this::desktopCardCompletionTarget,
+                this::completeDesktopCardItem, this::updateDesktopCardSettings);
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
         refreshCourseOpenActions(System.currentTimeMillis());
         build();
@@ -370,6 +395,7 @@ public final class Workbench {
                 throw new java.io.UncheckedIOException(error);
             }
         }
+        boolean background = WindowsLoginLaunch.backgroundRequested(args);
         String appData = System.getenv("LOCALAPPDATA");
         Path defaultDirectory = appData == null ? Path.of(System.getProperty("user.home"), ".easyddl") : Path.of(appData, "EasyDdl");
         Path directory = Path.of(System.getProperty("easyddl.data", defaultDirectory.toString()));
@@ -385,7 +411,9 @@ public final class Workbench {
                 FileLock lock = channel.tryLock();
                 if (lock == null) {
                     channel.close();
-                    JOptionPane.showMessageDialog(null, "EasyDDL已在运行，请切换到原窗口。", "EasyDDL", JOptionPane.INFORMATION_MESSAGE);
+                    if (!background) {
+                        JOptionPane.showMessageDialog(null, "EasyDDL已在运行，请切换到原窗口。", "EasyDDL", JOptionPane.INFORMATION_MESSAGE);
+                    }
                     return;
                 }
                 ZoneId zone = ZoneId.systemDefault();
@@ -399,14 +427,15 @@ public final class Workbench {
                         } catch (IOException ignored) {}
                     }
                 });
-                app.show();
+                app.show(background);
             } catch (IOException failure) {
                 if (channel != null) {
                     try {
                         channel.close();
                     } catch (IOException ignored) {}
                 }
-                JOptionPane.showMessageDialog(null, "无法打开本机数据目录。\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
+                JOptionPane.showMessageDialog(null, "无法打开本机数据目录，文件可能被占用或不可写。\n数据目录："
+                        + directory + "\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
             }
         });
     }
@@ -453,11 +482,20 @@ public final class Workbench {
         return frame;
     }
 
-    void show() {
-        frame.setVisible(true);
-        SwingUtilities.invokeLater(frame::repaint);
+    void show() { show(false); }
+
+    void show(boolean background) {
+        Dimension size = frame.getSize();
+        Point location = frame.getLocation();
+        frame.pack();
+        frame.setSize(size);
+        frame.setLocation(location);
         desktopDeadlineCard.start();
         installTray();
+        frame.setVisible(WindowsLoginLaunch.shouldShowWindow(background, firstRun, tray != null) || inbox.recovery() != null);
+        if (frame.isShowing()) SwingUtilities.invokeLater(this::maybeRecommendDesktopCard);
+        if (inbox.recovery() != null) SwingUtilities.invokeLater(this::showRecoveryNotice);
+        SwingUtilities.invokeLater(frame::repaint);
         reminderTimer.setInitialDelay(2500);
         reminderTimer.start();
         syncTimer.setInitialDelay(3500);
@@ -473,15 +511,38 @@ public final class Workbench {
         if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
     }
 
+    private void showRecoveryNotice() {
+        var recovery = inbox.recovery();
+        if (recovery == null) return;
+        String problem = recovery.unreadable() ? "本机事项文件无法解析，已新建空列表。"
+                : recovery.skipped() > 0 ? inbox.items().isEmpty()
+                ? "有 " + recovery.skipped() + " 条事项无法读取，已新建空列表。"
+                : "有 " + recovery.skipped() + " 条事项无法读取，已跳过，其余事项正常显示。"
+                : "部分本机设置无法读取，已恢复默认值。";
+        status.setText("部分本机数据无法读取，原文件已保留。");
+        String backup = recovery.backup().toString();
+        int separator = Math.max(backup.lastIndexOf('\\'), backup.lastIndexOf('/'));
+        if (separator > 0) backup = backup.substring(0, separator + 1) + "\n" + backup.substring(separator + 1);
+        var message = new JTextArea(problem + "\n\n原文件已保留为：\n" + backup
+                + "\n\n数据目录：\n" + inbox.directory()
+                + "\n\n需要找回时可先备份该文件，再将 .corrupt 文件改回 inbox.properties 后重启。");
+        message.setEditable(false);
+        message.setOpaque(false);
+        message.setLineWrap(true);
+        message.setWrapStyleWord(false);
+        message.setFont(font(13, false));
+        message.setForeground(INK);
+        message.setColumns(48);
+        message.setBorder(null);
+        JOptionPane.showMessageDialog(frame, message, "EasyDDL 数据恢复", JOptionPane.WARNING_MESSAGE);
+    }
+
     private void build() {
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) {
-                if (desktopDeadlineCard.enabled()) {
-                    inlineAssignment.showing(false);
-                    if (tray != null) frame.setVisible(false);
-                    else frame.setExtendedState(frame.getExtendedState() | JFrame.ICONIFIED);
-                } else requestExit();
+                if (tray != null) hideToTray();
+                else requestExit();
             }
         });
         frame.addWindowStateListener(event -> {
@@ -497,13 +558,76 @@ public final class Workbench {
         frame.setLocationRelativeTo(null);
         workspace = new WorkbenchPages(navigation, content());
         frame.setContentPane(workspace);
-        frame.getRootPane().registerKeyboardAction(event -> importText(), KeyStroke.getKeyStroke(KeyEvent.VK_V,
+        frame.getRootPane().registerKeyboardAction(event -> {
+            if (!firstRun) importText();
+        }, KeyStroke.getKeyStroke(KeyEvent.VK_V,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
         frame.getRootPane().registerKeyboardAction(event -> {
+            if (firstRun) return;
             showAgendaPage();
             if (workspace.is(WorkbenchPages.Page.AGENDA) && inboxActions.isShowing()) setSearchVisible(true);
         }, KeyStroke.getKeyStroke(KeyEvent.VK_F,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
+        if (firstRun) workspace.showOnboarding(onboardingPage());
+    }
+
+    private void hideToTray() {
+        inlineAssignment.showing(false);
+        frame.setVisible(false);
+        Path noticed = inbox.directory().resolve("background.noticed");
+        if (Files.exists(noticed)) return;
+        try {
+            Files.createFile(noticed);
+        } catch (IOException unavailable) {
+            // Keep the explanation useful now and retry the marker on the next close.
+        }
+        notice("EasyDDL 仍在运行", "关闭窗口后，卡片和提醒仍会按当前设置运行");
+    }
+
+    private JComponent onboardingPage() {
+        var card = new JPanel() {
+            @Override protected void paintComponent(Graphics canvas) {
+                paintRounded(canvas, 0, 0, getWidth(), getHeight(), CARD_RADIUS, SURFACE, EDGE);
+            }
+        };
+        card.setLayout(new javax.swing.BoxLayout(card, javax.swing.BoxLayout.Y_AXIS));
+        card.setOpaque(false);
+        card.setBorder(BorderFactory.createEmptyBorder(SPACING_LARGE + 8, SPACING_LARGE + 12,
+                SPACING_LARGE + 8, SPACING_LARGE + 12));
+        add(card, label("把作业和截止日期放在一起", PAGE_TITLE_SIZE, INK, true), SPACING_SMALL);
+        add(card, label("先用一种方式添加，其他来源以后随时设置。", BODY_SIZE, BODY, false), SPACING_LARGE);
+        add(card, button("连接课程平台", true,
+                event -> completeOnboarding(() -> addCourseHomework(IntakeConnections.Course.CHOOSE))), SPACING_SMALL);
+        add(card, button("粘贴文字或链接", false, event -> completeOnboarding(this::importText)), SPACING_SMALL);
+        var chat = row(SURFACE, FlowLayout.LEFT);
+        chat.add(button("读取群消息通知", false, event -> completeOnboarding(this::toggleNotifications)));
+        chat.add(label("QQ / 微信", CAPTION_SIZE, MUTED, false));
+        add(card, chat, SPACING_LARGE);
+        add(card, quietButton("稍后再设置", event -> completeOnboarding(null)), 0);
+
+        var page = new JPanel(new java.awt.GridBagLayout());
+        page.setBackground(PAPER);
+        var constraints = new java.awt.GridBagConstraints();
+        constraints.insets = new java.awt.Insets(SPACING_LARGE, SPACING_LARGE, SPACING_LARGE, SPACING_LARGE);
+        page.add(card, constraints);
+        return page;
+    }
+
+    /**
+     * Records completion first, then returns to the agenda, then runs the chosen existing action.
+     * A failed write keeps the first-run card visible instead of pretending the setup finished.
+     */
+    private void completeOnboarding(Runnable action) {
+        try {
+            onboarding.markComplete();
+        } catch (IOException failure) {
+            JOptionPane.showMessageDialog(frame, "无法保存首次使用设置，暂时不能继续。\n数据目录："
+                    + inbox.directory() + "\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        firstRun = false;
+        showAgendaPage();
+        if (action != null) SwingUtilities.invokeLater(action);
     }
 
     private void watchGitHubReturn(java.awt.Window window) {
@@ -578,6 +702,7 @@ public final class Workbench {
         var services = view.group(SettingsView.Group.SERVICES);
         add(general, appearanceSettings(), SPACING_SMALL);
         add(general, desktopCardSettings(), SPACING_SMALL);
+        add(general, backgroundSettings(), SPACING_SMALL);
         var examples = settingsCard("示例数据");
         var demo = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         demo.add(button("载入示例", false, event -> sample()));
@@ -728,6 +853,46 @@ public final class Workbench {
         }, "取消", "保存");
     }
 
+    private JPanel backgroundSettings() {
+        var card = settingsCard("后台运行");
+        var message = SettingsView.status("托盘可用时，关闭主窗后，卡片、提醒和同步按设置继续运行。");
+        var toggle = new JCheckBox("登录 Windows 后自动运行");
+        toggle.setOpaque(false);
+        toggle.setEnabled(loginLaunch.available());
+        if (!loginLaunch.available()) {
+            message.setText(message.getText() + "\n" + loginLaunch.unavailableReason());
+        } else {
+            try {
+                toggle.setSelected(loginLaunch.isEnabled());
+            } catch (IOException | InterruptedException failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                message.setText(message.getText() + "\n无法读取登录启动设置，请稍后重试。");
+            }
+        }
+        toggle.addActionListener(event -> {
+            boolean desired = toggle.isSelected();
+            try {
+                loginLaunch.setEnabled(desired);
+                message.setText("托盘可用时，关闭主窗后，卡片、提醒和同步按设置继续运行。\n"
+                        + (desired ? "已开启，登录后将在后台运行。" : "已关闭登录启动。"));
+            } catch (IOException | InterruptedException failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                toggle.setSelected(!desired);
+                message.setText("登录启动设置未更新。");
+                String detail = failure.getMessage();
+                JOptionPane.showMessageDialog(settingsOwner(), "无法更新登录启动设置。"
+                                + (detail == null || detail.isBlank() ? "" : "\n" + detail),
+                        "EasyDDL", JOptionPane.ERROR_MESSAGE);
+            }
+            message.revalidate();
+        });
+        var controls = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+        controls.add(toggle);
+        add(card, controls, 0);
+        add(card, message, 0);
+        return card;
+    }
+
     private JPanel desktopCardSettings() {
         var card = settingsCard(DesktopDeadlineCard.TITLE);
         var controls = SettingsView.actions(SURFACE, FlowLayout.LEFT);
@@ -751,9 +916,86 @@ public final class Workbench {
         desktopCardToggle.setText(enabled ? "关闭卡片" : "添加到桌面");
         desktopCardPin.setSelected(desktopDeadlineCard.pin());
         desktopCardPin.setEnabled(enabled);
+        if (enabled && desktopCardPrompt != null) desktopCardPrompt.setVisible(false);
         String message = desktopDeadlineCard.message();
         desktopCardState.setText(message);
         desktopCardState.setVisible(!message.isEmpty());
+    }
+
+    private JPanel desktopCardPrompt() {
+        var prompt = new JPanel(new BorderLayout(SPACING_MEDIUM, 0)) {
+            @Override protected void paintComponent(Graphics canvas) {
+                paintRounded(canvas, 0, 0, getWidth(), getHeight(), CARD_RADIUS, RAIL, EDGE);
+            }
+        };
+        prompt.setOpaque(false);
+        prompt.setBorder(BorderFactory.createEmptyBorder(7, 12, 7, 8));
+        prompt.add(label("添加到桌面，关闭窗口也能看到", 13, INK, false), BorderLayout.CENTER);
+        var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, SPACING_SMALL, 0));
+        actions.setOpaque(false);
+        actions.add(button("添加", true, event -> acceptDesktopCardRecommendation()));
+        actions.add(quietButton("暂不", event -> dismissDesktopCardRecommendation()));
+        prompt.add(actions, BorderLayout.EAST);
+        return prompt;
+    }
+
+    private void maybeRecommendDesktopCard() {
+        if (recommendationTried || desktopCardPrompt == null || firstRun || !frame.isVisible()
+                || !desktopDeadlineCard.recommendationDue()) return;
+        var rows = desktopCardEntries();
+        if (!desktopDeadlineCard.shouldRecommend(firstRun, workspace.is(WorkbenchPages.Page.AGENDA), rows)) return;
+        recommendationTried = true;
+        if (!desktopDeadlineCard.claimRecommendation()) {
+            status.setText("无法保存桌面卡片推荐状态。");
+            return;
+        }
+        desktopCardPrompt.setVisible(true);
+        desktopCardPrompt.revalidate();
+        desktopCardPrompt.repaint();
+    }
+
+    private void acceptDesktopCardRecommendation() {
+        boolean saved = desktopDeadlineCard.acceptRecommendation();
+        desktopCardPrompt.setVisible(false);
+        updateDesktopCardSettings();
+        status.setText(saved ? "已添加到桌面。" : "桌面卡片已临时开启，但无法保存设置。");
+    }
+
+    private void dismissDesktopCardRecommendation() {
+        boolean saved = desktopDeadlineCard.declineRecommendation();
+        desktopCardPrompt.setVisible(false);
+        updateDesktopCardSettings();
+        if (!saved) status.setText("无法保存桌面卡片设置。");
+    }
+
+    /** Snapshot before the confirmation so a background change during the dialog is rejected. */
+    private AgendaStatus.Target desktopCardCompletionTarget(AgendaSelection.Ref ref) {
+        return ref == null ? null : inbox.statusTarget(ref);
+    }
+
+    /** Applies the per-item stale check used by the agenda, then refreshes card and visible main window. */
+    private String completeDesktopCardItem(AgendaStatus.Target target) {
+        if (target == null || target.done()) {
+            refreshAfterDesktopCardChange();
+            return "这条事项已更新或移除，已重新读取。";
+        }
+        try {
+            if (!inbox.applyStatus(List.of(target), new AgendaStatus(true, target.kind()))) {
+                refreshAfterDesktopCardChange();
+                return "事项已在其他位置更新，已重新读取。";
+            }
+        } catch (IOException failure) {
+            return "暂时无法保存处理状态，事项未改变。";
+        }
+        dayFilter = null;
+        refreshAfterDesktopCardChange();
+        status.setText("已处理 1 项");
+        return null;
+    }
+
+    private void refreshAfterDesktopCardChange() {
+        if (frame.isVisible()) render(-1);
+        else desktopDeadlineCard.refresh();
     }
 
     private void showModelUsage(Window owner) {
@@ -834,6 +1076,20 @@ public final class Workbench {
         return SettingsView.card(title);
     }
 
+    /** Keep search, check-all and settings reachable when the window is too narrow for the full header. */
+    private void fitHeaderActions(Container top) {
+        if (top.getWidth() <= 0) return;
+        int expanded = searchToggle.getPreferredSize().width + checkAllButton.getPreferredSize().width
+                + settingsButton.getPreferredSize().width + 56;
+        boolean compact = top.getWidth() < expanded + 700;
+        if (headerMore.isVisible() == compact) return;
+        headerMore.setVisible(compact);
+        checkAllButton.setVisible(!compact);
+        settingsButton.setVisible(!compact);
+        top.revalidate();
+        top.repaint();
+    }
+
     private JPanel content() {
         var style = Theme.style();
         JPanel page = panel(PAPER);
@@ -867,6 +1123,13 @@ public final class Workbench {
         actions.add(queryReturnButton);
         actions.add(checkAllButton);
         actions.add(settingsButton);
+        headerMore.setVisible(false);
+        headerMore.setToolTipText("检查全部与设置");
+        headerMore.getAccessibleContext().setAccessibleName("更多操作");
+        actions.add(headerMore);
+        top.addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent event) { fitHeaderActions(top); }
+        });
         recoveredActions.add(label(AgendaSelection.RECOVERED, 15, INK, true));
         recoveredActions.add(button("返回", false, event -> restoreAgendaPosition()));
         recoveredActions.setVisible(false);
@@ -875,6 +1138,9 @@ public final class Workbench {
         commands.add(recoveredActions);
         top.add(commands, BorderLayout.EAST);
         add(header, top, 6);
+        desktopCardPrompt = desktopCardPrompt();
+        desktopCardPrompt.setVisible(false);
+        add(header, desktopCardPrompt, SPACING_SMALL);
         search.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { changed(); }
             @Override public void removeUpdate(DocumentEvent event) { changed(); }
@@ -1108,6 +1374,7 @@ public final class Workbench {
         stopChatButton.setVisible(!inbox.rule().chatAdditions().isEmpty());
         detail();
         desktopDeadlineCard.refresh();
+        maybeRecommendDesktopCard();
         for (var refresh : List.copyOf(itemAnswerUpdates)) refresh.run();
     }
 
@@ -1507,8 +1774,9 @@ public final class Workbench {
     private void refreshDeadlineCard(Item item, long now, Timeline.DeadlineStatus state) {
         var date = displayedDeadline(item);
         if (date == null) return;
-        detailDeadlineCard.refresh(DeadlinePresentation.card(date, now, zone,
-                state == Timeline.DeadlineStatus.URGENT), state);
+        var card = DeadlinePresentation.card(date, now, zone, state == Timeline.DeadlineStatus.URGENT);
+        if (date.time() == null) card = new DeadlinePresentation.Card(card.time() + " · " + Timeline.TIME_PENDING, "");
+        detailDeadlineCard.refresh(card, state);
     }
 
     private JComponent knownDeadline(Item item, String caption, boolean original) {
@@ -1833,13 +2101,15 @@ public final class Workbench {
         String change = item.amended() ? "已改期" : item.general().status().label;
         String state = dateUnconfirmed(item) ? "待确认" : change;
         if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, 11, MUTED, true), 0);
-        add(meta, label(fullTitle, SECTION_SIZE, on ? INK : BODY, on), 2);
+        add(meta, ellipsisLabel(fullTitle, SECTION_SIZE, on ? INK : BODY, on), 2);
         var deadline = displayedDeadline(item);
         if (deadline != null) {
             var timing = DeadlinePresentation.row(deadline, now, zone, stateColor == Timeline.DeadlineStatus.URGENT);
+            String timeText = deadline.approximate() && !timing.time().startsWith("约") ? "约 " + timing.time() : timing.time();
+            String noteText = deadline.time() == null ? Timeline.TIME_PENDING : timing.note();
             String support = withCourseOpenAction(item, state);
             if (item.sample()) support = support.isEmpty() ? "示例" : support + " · 示例";
-            String timingText = timing.note().isBlank() ? timing.time() : timing.time() + " · " + timing.note();
+            String timingText = noteText.isBlank() ? timeText : timeText + " · " + noteText;
             row.setToolTipText("事项 " + fullTitle + " · " + timingText + (support.isEmpty() ? "" : " · " + support));
             if (compact) {
                 var caption = new DeadlineCaption(timingText, CAPTION_SIZE, false, stateColor);
@@ -1851,10 +2121,10 @@ public final class Workbench {
             if (!support.isEmpty()) add(meta, label(support, CAPTION_SIZE, MUTED, false), 0);
             var stamp = column(PAPER);
             stamp.setOpaque(false);
-            var time = new DeadlineCaption(timing.time(), SECTION_SIZE, true, stateColor);
+            var time = new DeadlineCaption(timeText, SECTION_SIZE, true, stateColor);
             time.setForeground(stateColor == Timeline.DeadlineStatus.URGENT ? Theme.urgentText : INK);
             time.setHorizontalAlignment(JLabel.RIGHT);
-            var note = label(timing.note(), CAPTION_SIZE, MUTED, false);
+            var note = label(noteText, CAPTION_SIZE, MUTED, false);
             note.setHorizontalAlignment(JLabel.RIGHT);
             stamp.setLayout(new java.awt.GridLayout(2, 1));
             stamp.add(time);
@@ -1934,13 +2204,17 @@ public final class Workbench {
                 String when = found.point(zone).recoveredCaption(item.kind());
                 if (originalDeadline && when.startsWith("截止")) when = "原" + when;
                 add(pane, knownDeadline(item, when, originalDeadline), 3);
-                if (!found.approximate()) {
-                    String basis = found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
-                    add(pane, label(basis, 12, MUTED, false), 4);
+                if (found.approximate()) {
+                    add(pane, wrapped(DeadlinePresentation.APPROXIMATE_BASIS + "。"
+                            + DeadlinePresentation.APPROXIMATE_REMINDER, PAPER), 6);
+                } else if (found.time() == null) {
+                    add(pane, wrapped("原文仅标明日期。" + DeadlinePresentation.DATE_ONLY_REMINDER, PAPER), 6);
+                } else {
+                    add(pane, label("根据已收录原文提取", 12, MUTED, false), 4);
+                    addDetailReminder(pane, item);
                 }
-                if (found.exactTime() != null) addDetailReminder(pane, item);
             } else if (!cancelled && !item.general().status().awaitingDeadline() && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
-                add(pane, detailDeadlineCaption("截止时间待确认", 13, false, item), 7);
+                add(pane, detailDeadlineCaption(Timeline.WAITING_FOR_DATE, 13, false, item), 7);
             }
             if (item.done() && item.general().status().awaitingDeadline()) add(pane, label(item.general().status().label, 13, MUTED, false), 7);
             if (!cancelled && applicationDeadlineConflict(item)) add(pane, wrapped(Timeline.APP_DEADLINE_CONFLICT, PAPER), 8);
@@ -2716,20 +2990,25 @@ public final class Workbench {
                     return;
                 }
                 long now = System.currentTimeMillis();
-                if (request.checkSchedule()) finishCampusLectures(request, UcasLecturePortal.compare(read.pages(), request, now));
+                if (request.checkSchedule()) finishCampusLectures(submitted, request, UcasLecturePortal.compare(read.pages(), request, now));
                 else intakePage.answer(UcasLecturePortal.answer(read.pages(), request, now));
             }, () -> {});
         } finally { pageSubmission = previous; }
     }
 
-    private void finishCampusLectures(UcasLecturePortal.Request request, CampusLectures.Check checked) {
+    private void finishCampusLectures(IntakePage.Submission submitted, UcasLecturePortal.Request request, CampusLectures.Check checked) {
         var reviewed = checked.result();
         if (request.importItems() && !reviewed.free().isEmpty()) {
-            apply(() -> {
-                String saved = capturePasted(reviewed.toImport(request.humanities()));
-                intakePage.answer(saved + "\n待核对 " + reviewed.unverified() + " 场。",
-                        List.of(new IntakePage.Shortcut("查看事项", this::openItems)));
-            });
+            int count = reviewed.free().size();
+            intakePage.answer(checked.status() + "\n将汇入 " + count + " 场不撞课讲座，待核对 " + reviewed.unverified() + " 场。",
+                    List.of(new IntakePage.Shortcut("确认汇入 " + count + " 场", () -> {
+                        if (!intakePage.current(submitted)) return;
+                        apply(() -> {
+                            String saved = capturePasted(reviewed.toImport(request.humanities()));
+                            intakePage.answer(saved + "\n待核对 " + reviewed.unverified() + " 场。",
+                                    List.of(new IntakePage.Shortcut("查看事项", this::openItems)));
+                        });
+                    }), new IntakePage.Shortcut("暂不汇入", () -> intakePage.answer("已保留查询结果，没有汇入事项。"))));
         } else {
             var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title()).toList();
             intakePage.answer(checked.status() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)));
@@ -8148,13 +8427,25 @@ public final class Workbench {
     private void addDetailReminder(JPanel pane, Item item) {
         if (item.done() || dateUnconfirmed(item)) return;
         long now = System.currentTimeMillis();
+        if (Integer.valueOf(0).equals(item.reminderOverride())) {
+            add(pane, label("此事项的时间提醒已关闭", 12, MUTED, false), 7);
+            return;
+        }
+        var deadline = displayedDeadline(item);
+        String notice = deadline == null ? "" : DeadlinePresentation.reminderNotice(deadline, now, zone);
+        if (!notice.isEmpty()) {
+            add(pane, label(notice, 12, MUTED, false), 7);
+            return;
+        }
         var times = inbox.reminderTimes(item, itemRoster).stream().filter(at -> at > now).map(this::date).toList();
         if (!times.isEmpty()) {
             var reminder = label((item.sample() ? "示例提醒  " : "提醒时间  ") + String.join("、", times), 12, MUTED, false);
             reminder.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 2));
             add(pane, reminder, 6);
-        } else if (Integer.valueOf(0).equals(item.reminderOverride())) {
-            add(pane, label("此事项的时间提醒已关闭", 12, MUTED, false), 7);
+        } else if (inbox.hasReminderPlan(item, itemRoster)) {
+            boolean defaults = item.reminderOverride() == null && !inbox.itemRules().hasReminderRules();
+            add(pane, label((defaults ? "默认提醒时刻已过" : "提醒时刻已过") + "，未安排新的提醒。可在「更多」中校正截止时间。",
+                    12, MUTED, false), 7);
         }
     }
 
@@ -8192,6 +8483,7 @@ public final class Workbench {
         frame.setExtendedState(frame.getExtendedState() & ~JFrame.ICONIFIED);
         frame.toFront();
         inlineAssignment.showing(workspace.is(WorkbenchPages.Page.AGENDA));
+        maybeRecommendDesktopCard();
     }
 
     private void requestExit() {

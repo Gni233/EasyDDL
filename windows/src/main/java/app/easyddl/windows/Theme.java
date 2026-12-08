@@ -210,6 +210,79 @@ final class Theme {
         return label;
     }
 
+    /** A single-line label that ends long text with an ellipsis instead of clipping it mid-character. */
+    static JLabel ellipsisLabel(String value, int size, Color color, boolean bold) {
+        return new EllipsisLabel(value, size, color, bold);
+    }
+
+    static String elided(String value, java.awt.FontMetrics metrics, int width) {
+        if (value == null || value.isEmpty()) return "";
+        if (width <= 0) return "";
+        if (metrics.stringWidth(value) <= width) return value;
+        String mark = "…";
+        int ellipsis = metrics.stringWidth(mark);
+        if (width <= ellipsis) return "";
+        int end = value.length();
+        while (end > 0) {
+            end = value.offsetByCodePoints(0, value.codePointCount(0, end) - 1);
+            if (metrics.stringWidth(value.substring(0, end) + mark) <= width) return value.substring(0, end) + mark;
+        }
+        return mark;
+    }
+
+    private static final class EllipsisLabel extends JLabel {
+        EllipsisLabel(String value, int size, Color color, boolean bold) {
+            super(value);
+            putClientProperty("html.disable", true);
+            setFont(font(size, bold));
+            setForeground(color);
+        }
+
+        @Override public Dimension getMinimumSize() {
+            var size = super.getMinimumSize();
+            size.width = 0;
+            return size;
+        }
+
+        @Override public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, super.getPreferredSize().height);
+        }
+
+        @Override protected void paintComponent(Graphics canvas) {
+            String text = getText();
+            if (text == null || text.isEmpty() || getWidth() <= 0) return;
+            var metrics = canvas.getFontMetrics(getFont());
+            var insets = getInsets();
+            int iconWidth = getIcon() == null ? 0 : getIcon().getIconWidth() + getIconTextGap();
+            int available = getWidth() - insets.left - insets.right - iconWidth;
+            if (metrics.stringWidth(text) <= available) {
+                super.paintComponent(canvas);
+                return;
+            }
+            if (isOpaque()) {
+                canvas.setColor(getBackground());
+                canvas.fillRect(0, 0, getWidth(), getHeight());
+            }
+            String shown = elided(text, metrics, available);
+            if (shown.isEmpty()) return;
+            var graphics = (Graphics2D) canvas.create();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                int textWidth = metrics.stringWidth(shown);
+                int x = insets.left + iconWidth;
+                if (getHorizontalAlignment() == javax.swing.SwingConstants.RIGHT) x = getWidth() - insets.right - textWidth;
+                else if (getHorizontalAlignment() == javax.swing.SwingConstants.CENTER) {
+                    x = insets.left + iconWidth + (available - textWidth) / 2;
+                }
+                int y = insets.top + (getHeight() - insets.top - insets.bottom - metrics.getHeight()) / 2 + metrics.getAscent();
+                graphics.setColor(isEnabled() ? getForeground() : UIManager.getColor("Label.disabledForeground"));
+                graphics.drawString(shown, x, y);
+            } finally {
+                graphics.dispose();
+            }
+        }
+    }
+
     static final class DeadlineCaption extends JLabel {
         private Timeline.DeadlineStatus status;
 

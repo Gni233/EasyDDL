@@ -19,6 +19,8 @@ import java.util.function.Consumer;
 final class IntakeCheckAll {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static boolean checking;
+    private static String lastFeedback = "";
+    private static Consumer<Report> observer;
 
     record Report(int courseRequests, NotificationReplay.Outcome notifications, int websitesChecked, int websitesIncomplete,
                   boolean startFailed) {
@@ -41,15 +43,22 @@ final class IntakeCheckAll {
 
     static synchronized boolean checking() { return checking; }
 
-    static synchronized boolean start(Context context, Consumer<Report> finished) {
+    static synchronized String lastFeedback() { return lastFeedback; }
+
+    static synchronized void observe(Consumer<Report> listener) { observer = listener; }
+
+    static synchronized void clearObserver() { observer = null; }
+
+    static synchronized boolean start(Context context) {
         if (checking) return false;
         checking = true;
+        lastFeedback = "";
         var app = context.getApplicationContext();
-        MAIN.post(() -> run(app, finished));
+        MAIN.post(() -> run(app));
         return true;
     }
 
-    private static void run(Context app, Consumer<Report> finished) {
+    private static void run(Context app) {
         try {
             var preferences = new Preferences(app);
             var rule = preferences.rule();
@@ -65,11 +74,11 @@ final class IntakeCheckAll {
             CompletableFuture.allOf(waiting.toArray(new CompletableFuture<?>[0])).thenRun(() ->
                     MAIN.post(() -> {
                         int checked = (int) websites.stream().filter(report -> report.join().state() == FeedRefresh.State.CHECKED).count();
-                        finish(new Report(courses, notification.join(), checked, websites.size() - checked, false), finished);
+                        finish(new Report(courses, notification.join(), checked, websites.size() - checked, false));
                     }));
         } catch (RuntimeException unavailable) {
             Log.w("EasyDdl", "Could not start a complete intake check.");
-            finish(new Report(0, null, 0, 0, true), finished);
+            finish(new Report(0, null, 0, 0, true));
         }
     }
 
@@ -99,8 +108,13 @@ final class IntakeCheckAll {
                 .exceptionally(failure -> NotificationReplay.Outcome.UNAVAILABLE);
     }
 
-    private static void finish(Report report, Consumer<Report> finished) {
-        synchronized (IntakeCheckAll.class) { checking = false; }
-        finished.accept(report);
+    private static void finish(Report report) {
+        Consumer<Report> listener;
+        synchronized (IntakeCheckAll.class) {
+            checking = false;
+            lastFeedback = report.feedback();
+            listener = observer;
+        }
+        if (listener != null) listener.accept(report);
     }
 }

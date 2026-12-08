@@ -147,8 +147,16 @@ public record InterfaceStyle(CustomAppearance colors, int text, int spacing, int
     }
 
     public static Tool tool(Path directory, PaperColors.Palette base) {
+        return tool(directory, base, null);
+    }
+
+    /** With the user's own instruction, an appearance proposal requires an explicit restyle request. */
+    public static Tool tool(Path directory, PaperColors.Palette base, String instruction) {
         return new Tool(TOOL, "根据用户描述自行组合 EasyDDL 的界面结构和样式，生成需要用户确认的预览。"
                 + "可以一次修改多个字段。只提交需要变化的字段，颜色可自行设计。", parameters(true), Tool.Mode.PROPOSE, args -> {
+            if (instruction != null && !CustomAppearance.requested(instruction)) {
+                throw new IllegalArgumentException("请由用户明确要求调整界面或外观。");
+            }
             var change = propose(args, read(directory), base, true);
             if (!change.changed()) throw new IllegalArgumentException("外观和当前设置相同。");
             return Tool.Outcome.propose(new JSONObject(), new Proposal(TOOL, "预览外观调整", args, null, change));

@@ -14,6 +14,9 @@ import java.util.TreeMap;
 import java.util.regex.Pattern;
 
 public final class Timeline {
+    /** A date is known but the clock was never stated. */
+    public static final String TIME_PENDING = "时刻待确认";
+    /** No usable date at all. */
     public static final String WAITING_FOR_DATE = "时间待确认";
     public static final String CONFLICTING_DEADLINE = "截止时间待核对";
     public static final String APP_DEADLINE_CONFLICT = "原文给出的截止时间不一致。可展开原文核对。";
@@ -39,8 +42,9 @@ public final class Timeline {
         public String axisTime(Intake.Kind kind) {
             if (pendingDeadline) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (!deadline && kind == Intake.Kind.HOMEWORK) return "截止日期待确认";
-            if (time.isEmpty()) return kind == Intake.Kind.OTHER ? "当天" : "当天" + basis(kind);
-            return time + (deadline && (kind == Intake.Kind.OTHER || kind == Intake.Kind.SCHEDULE) ? "" : " " + basis());
+            if (time.isEmpty()) return deadline ? TIME_PENDING : kind == Intake.Kind.OTHER ? "当天" : "当天" + basis(kind);
+            String shown = approximate ? "约 " + time : time;
+            return shown + (deadline && (kind == Intake.Kind.OTHER || kind == Intake.Kind.SCHEDULE) ? "" : " " + basis());
         }
 
         public String axisCaption(Intake.Kind kind, boolean review, boolean revised) {
@@ -51,14 +55,14 @@ public final class Timeline {
             if (pendingDeadline) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (!deadline && kind == Intake.Kind.HOMEWORK) return axisTime(kind);
             if (!deadline) return label(today) + "收录";
-            if (showDay && time.isEmpty()) return label(today) + (kind == Intake.Kind.OTHER ? "" : " " + basis(kind));
+            if (showDay && time.isEmpty()) return label(today) + (deadline ? " " + TIME_PENDING : kind == Intake.Kind.OTHER ? "" : " " + basis(kind));
             return (showDay ? label(today) + " " : "") + axisTime(kind);
         }
 
         public String recoveredCaption(Intake.Kind kind) {
             if (!time.isEmpty()) return day + " " + axisTime(kind);
             String heading = kind == Intake.Kind.EVENT ? "报名截止" : kind == Intake.Kind.OTHER ? "事项日期" : basis(kind);
-            return heading + "  " + day;
+            return heading + "  " + day + (deadline ? "（" + TIME_PENDING + "）" : "");
         }
     }
 

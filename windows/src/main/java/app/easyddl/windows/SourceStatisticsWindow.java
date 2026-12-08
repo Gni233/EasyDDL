@@ -47,8 +47,10 @@ import static app.easyddl.core.VisualMetrics.*;
 
 final class SourceStatisticsWindow {
     enum Health {
-        HEALTHY("正常"), CHECKING("检查中"), WAITING("等待检查"), FIRST("等首次检查"), ACTION("需要操作"),
-        ATTENTION("需关注"), PAUSED("已暂停"), MANUAL("按需检查");
+        HEALTHY(SourceStatistics.Health.HEALTHY.label), CHECKING(SourceStatistics.Health.CHECKING.label),
+        WAITING(SourceStatistics.Health.UNKNOWN.label), FIRST(SourceStatistics.Health.UNKNOWN.label),
+        ACTION(SourceStatistics.Health.ATTENTION.label), ATTENTION(SourceStatistics.Health.ATTENTION.label),
+        PAUSED(SourceStatistics.Health.PAUSED.label), MANUAL(SourceStatistics.Health.UNKNOWN.label);
 
         final String label;
 

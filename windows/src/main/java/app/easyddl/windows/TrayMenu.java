@@ -30,7 +30,7 @@ final class TrayMenu extends JDialog {
         content.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createLineBorder(Theme.EDGE),
                 BorderFactory.createEmptyBorder(4, 4, 4, 4)));
         var show = row("打开 EasyDDL", open);
-        var quit = row("退出 EasyDDL", exit);
+        var quit = row("退出 EasyDDL（停止卡片和提醒）", exit);
         content.add(show);
         content.add(quit);
         setContentPane(content);

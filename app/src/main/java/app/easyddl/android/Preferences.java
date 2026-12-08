@@ -50,9 +50,12 @@ final class Preferences {
         store = context.getSharedPreferences("subscriptions", Context.MODE_PRIVATE);
     }
 
-    boolean notificationIntroShown() { return store.getBoolean("notificationIntroShown", false); }
+    /** Reuses the existing one-time key so upgrades never replay the old notification explanation. */
+    boolean onboardingCompleted() { return store.getBoolean("notificationIntroShown", false); }
 
-    void markNotificationIntroShown() { store.edit().putBoolean("notificationIntroShown", true).apply(); }
+    boolean markOnboardingCompleted() {
+        return store.edit().putBoolean("notificationIntroShown", true).commit();
+    }
 
     Intake.Rule rule() {
         synchronized (WEB_SETTINGS) {
@@ -492,6 +495,23 @@ final class Preferences {
 
     boolean recordNotificationBody(Intake.Source source, String scope, long timestamp, boolean readable) {
         return saveBodyStamp("notificationBody." + source.name(), scope, timestamp, readable);
+    }
+
+    void recordNotificationSaveFailure() {
+        synchronized (WEB_SETTINGS) {
+            int count = store.getInt("notificationSaveFailures", 0);
+            store.edit().putInt("notificationSaveFailures", count + 1)
+                    .putLong("notificationSaveFailureAt", System.currentTimeMillis()).apply();
+        }
+    }
+
+    int notificationSaveFailures() {
+        synchronized (WEB_SETTINGS) {
+            long at = store.getLong("notificationSaveFailureAt", 0);
+            long now = System.currentTimeMillis();
+            if (at <= 0 || now - at > 7L * 24 * 60 * 60_000) return 0;
+            return store.getInt("notificationSaveFailures", 0);
+        }
     }
 
     private long scopedStamp(String key, String scope) {

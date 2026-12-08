@@ -67,7 +67,7 @@ public final class HomeworkDates {
     public record Date(LocalDate day, Long time, boolean approximate) {
         public Long exactTime() { return approximate ? null : time; }
         public Timeline.Point point(ZoneId zone) {
-            return time == null ? new Timeline.Point(day, true, "") : new Timeline.Point(day, true,
+            return time == null ? new Timeline.Point(day, true, "", approximate) : new Timeline.Point(day, true,
                     Timeline.point(time, time, zone).time(), approximate);
         }
 

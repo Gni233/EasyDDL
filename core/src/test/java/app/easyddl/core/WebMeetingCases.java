@@ -111,8 +111,8 @@ public final class WebMeetingCases {
         var initialState = apply(null, initial, published + 1000);
         var dateOnly = new HomeworkDates.Date(day, null, false).point(zone);
         String publishedTitle = "某大学关于举行学术研讨会的通知";
-        require(dateOnly.axisCaption(Intake.Kind.EVENT, false, false).equals("当天截止")
-                        && dateOnly.recoveredCaption(Intake.Kind.EVENT).equals("报名截止  " + day)
+        require(dateOnly.axisCaption(Intake.Kind.EVENT, false, false).equals(Timeline.TIME_PENDING)
+                        && dateOnly.recoveredCaption(Intake.Kind.EVENT).equals("报名截止  " + day + "（" + Timeline.TIME_PENDING + "）")
                         && Timeline.previewTitle(Intake.Kind.EVENT, publishedTitle, true).equals("学术研讨会")
                         && Timeline.previewTitle(Intake.Kind.EVENT, publishedTitle, false).equals(publishedTitle),
                 "timeline scans the date and topic while the official original remains available");

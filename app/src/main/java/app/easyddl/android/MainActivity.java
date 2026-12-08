@@ -141,6 +141,8 @@ public final class MainActivity extends Activity {
     private static final int WIDE_DETAIL = 720;
     private static final int NAMED_NOTIFICATION_PERMISSION = 24;
     private static final int PICK_SUMMARY_FILES = 26;
+    private static final int REMINDER_SETTINGS = 27;
+    private static final int REMINDER_PERMISSION = 42;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
     private final CourseMediaViews courseMedia = new CourseMediaViews(this);
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -154,7 +156,7 @@ public final class MainActivity extends Activity {
     private CourseSync courses;
     private CourseDiscovery courseDiscovery;
     private CourseAssignmentPane assignmentPane;
-    private AlertDialog notificationIntro;
+    private boolean onboardingActive;
     private CourseContentReader assignmentContent;
     private String assignmentContentAddress;
     private boolean assignmentContentLoading;
@@ -222,6 +224,7 @@ public final class MainActivity extends Activity {
     private boolean settingsOpen;
     private boolean sourcesOpen;
     private String sourceCheckFeedback = "";
+    private boolean reminderPermissionRequested;
     private int itemLimit = 60;
     private int inboxScroll;
 
@@ -473,6 +476,10 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         ui = new Paper(this);
         preferences = new Preferences(this);
+        // Only a genuinely empty install with no previous inbox should see the first-use screen.
+        boolean existingInbox = getDatabasePath("easyddl-inbox.db").exists();
+        onboardingActive = saved != null ? saved.getBoolean("onboardingActive", false)
+                : !preferences.onboardingCompleted() && !existingInbox && Intent.ACTION_MAIN.equals(getIntent().getAction());
         store = new InboxStore(this);
         courseDrafts = new CourseSummaryDrafts(this);
         model = new ModelClient(this);
@@ -501,8 +508,32 @@ public final class MainActivity extends Activity {
             assignmentInformation = saved.getBoolean("assignmentInformation");
             settingsOpen = saved.getBoolean("settings");
             sourcesOpen = saved.getBoolean("sourcesOpen");
+            sourceCheckFeedback = saved.getString("sourceCheckFeedback", "");
             intakeOpen = saved.getBoolean("intakeOpen");
+            reminderPermissionRequested = saved.getBoolean("reminderPermissionRequested");
             intakeDraft = saved.getString("intakeDraft", intakeDraft);
+            var intakeMessages = saved.getStringArrayList("intakeMessages");
+            var intakeReplies = saved.getStringArrayList("intakeReplies");
+            if (intakeMessages != null) {
+                for (int index = 0; index < intakeMessages.size(); index++) {
+                    intakeConversation.send(intakeMessages.get(index));
+                    String reply = intakeReplies != null && index < intakeReplies.size() ? intakeReplies.get(index) : "";
+                    if (!reply.isBlank()) intakeConversation.reply(reply);
+                }
+            }
+            intakeMessage = saved.getString("intakeMessage", "");
+            intakeNeedsModel = saved.getBoolean("intakeNeedsModel");
+            intakeReplyExpected = saved.getBoolean("intakeReplyExpected");
+            if (saved.getBoolean("intakePreviewLost")) {
+                intakeMessage = "上次预览已取消，请重新生成。";
+                intakeReplyExpected = false;
+            } else if (saved.getBoolean("intakeApplying")) {
+                intakeMessage = "上次应用已中断，请重新检查规则。";
+                intakeReplyExpected = false;
+            } else if (saved.getBoolean("intakeRequestPending")) {
+                intakeMessage = "上次处理已中断，请重新发送。";
+                intakeReplyExpected = false;
+            }
             String savedSource = saved.getString("source");
             if (savedSource != null) source = Intake.Source.valueOf(savedSource);
             query = saved.getString("query", "");
@@ -554,11 +585,28 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         var position = recoveredView == null ? agendaPosition() : recoveredView.previous();
         out.putLong("openedId", position.opened());
+        out.putBoolean("onboardingActive", onboardingActive);
         if (assignmentPane != null && assignmentInformation) out.putBoolean("assignmentInformation", true);
         out.putBoolean("settings", position.settings());
         out.putBoolean("sourcesOpen", sourcesOpen);
+        out.putString("sourceCheckFeedback", sourceCheckFeedback);
         out.putBoolean("intakeOpen", intakeOpen);
+        out.putBoolean("reminderPermissionRequested", reminderPermissionRequested);
         out.putString("intakeDraft", intakeDraft);
+        var intakeMessages = new ArrayList<String>();
+        var intakeReplies = new ArrayList<String>();
+        for (var turn : intakeConversation.turns()) {
+            intakeMessages.add(turn.message());
+            intakeReplies.add(turn.reply());
+        }
+        out.putStringArrayList("intakeMessages", intakeMessages);
+        out.putStringArrayList("intakeReplies", intakeReplies);
+        out.putString("intakeMessage", intakeMessage);
+        out.putBoolean("intakeNeedsModel", intakeNeedsModel);
+        out.putBoolean("intakeReplyExpected", intakeReplyExpected);
+        out.putBoolean("intakePreviewLost", intakePreview != null);
+        out.putBoolean("intakeApplying", applyingIntakePreview);
+        out.putBoolean("intakeRequestPending", intakeRequest != null || intakeCampus != null);
         if (source != null) out.putString("source", source.name());
         out.putString("query", query);
         out.putInt("inboxScroll", position.homeScroll());
@@ -580,6 +628,12 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        IntakeCheckAll.observe(report -> {
+            if (isFinishing() || isDestroyed()) return;
+            sourceCheckFeedback = report.feedback();
+            if (sourcePage()) render(true);
+        });
+        if (sourceCheckFeedback.isEmpty()) sourceCheckFeedback = IntakeCheckAll.lastFeedback();
         if (preferences.capturing() && !NotificationCapture.isConnected()) refreshNotificationConnection();
         render(true);
         main.post(deadlineClock);
@@ -588,24 +642,22 @@ public final class MainActivity extends Activity {
         Reminders.restore(this);
         CourseSyncJob.schedule(this);
         if (deviceSync != null) deviceSync.restore();
-        showNotificationIntro();
     }
 
-    private void showNotificationIntro() {
-        if (isFinishing() || preferences.notificationIntroShown() || !Intent.ACTION_MAIN.equals(getIntent().getAction())) return;
-        var dialog = new AlertDialog.Builder(this).setTitle("安卓如何汇入群消息")
-                .setMessage("EasyDDL 读取 QQ 和微信发出的系统通知。没有推送、只显示「收到一条新消息」或多条消息合并成摘要时，可能漏收。通知缺少群聊信息时，指定群聊可能无法识别。图片、语音和附件的内容需要查看原消息。\n\n"
-                        + "手机只能补查系统仍保留的通知。已清除的消息可以分享或粘贴进 EasyDDL。\n\n"
-                        + "建议安卓搭配 Windows 使用。两端在「设置 → 跨设备同步」连接同一个 GitHub 账号。电脑从系统通知或群聊历史收录的作业会加密同步到手机，包括标题、截止时间和处理状态。")
-                .setPositiveButton("知道了", null);
-        if (deviceSync != null) dialog.setNegativeButton("设置同步", (window, option) -> openSyncSettings());
-        notificationIntro = dialog.create();
-        notificationIntro.setOnDismissListener(window -> notificationIntro = null);
-        notificationIntro.show();
-        preferences.markNotificationIntroShown();
+    private void completeOnboarding() {
+        onboardingActive = false;
+        if (!preferences.markOnboardingCompleted()) toast("无法保存首次使用状态，下次可能再次显示引导。");
+    }
+
+    private void finishOnboarding(Runnable action) {
+        if (!onboardingActive) return;
+        completeOnboarding();
+        render(false);
+        if (action != null) action.run();
     }
 
     @Override protected void onPause() {
+        IntakeCheckAll.clearObserver();
         if (summaryAnswer != null) summaryAnswer.persist(List.of());
         resumed = false;
         main.removeCallbacks(deadlineClock);
@@ -643,6 +695,11 @@ public final class MainActivity extends Activity {
         }
         if (request == LinkRouter.COURSE_RECOVERY) {
             if (result == RESULT_OK && data != null) main.post(() -> showCourseRecovery(data));
+            return;
+        }
+        if (request == REMINDER_SETTINGS) {
+            Reminders.schedule(this);
+            if (settingsOpen) render(true);
             return;
         }
     }
@@ -685,7 +742,6 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         courseMedia.close();
         cancelIntakeRequest();
-        if (notificationIntro != null) notificationIntro.dismiss();
         if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
         if (assignmentPane != null) assignmentPane.close();
         if (summaryAnswer != null) {
@@ -707,6 +763,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
+        if (onboardingActive) {
+            finishOnboarding(null);
+            return;
+        }
         confirmAssignmentLeave(this::goBack);
     }
 
@@ -735,6 +795,8 @@ public final class MainActivity extends Activity {
     }
 
     private void handleIntent(Intent intent) {
+        // Deep links (share, reminder, widget, external links) must pass the first-use screen untouched.
+        if (onboardingActive && !Intent.ACTION_MAIN.equals(intent.getAction())) completeOnboarding();
         if (DeadlineWidget.OPEN.equals(intent.getAction())) {
             openDeadlineWidget(intent);
         } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
@@ -744,10 +806,17 @@ public final class MainActivity extends Activity {
             setIntent(new Intent(this, MainActivity.class));
         } else if (intent.hasExtra(Reminders.OPEN_ENTRY)) {
             settingsOpen = false;
-            openedId = intent.getLongExtra(Reminders.OPEN_ENTRY, -1);
+            long target = intent.getLongExtra(Reminders.OPEN_ENTRY, -1);
+            var entry = target < 0 ? null : store.findOrMerged(target);
             completionAnchor = null;
             restoreScroll = -1;
-            rememberOpened(openedId);
+            if (entry == null) {
+                openedId = -1;
+                toast("这条事项已变化或已移除，请重新打开事项或查询");
+            } else {
+                openedId = entry.id();
+                rememberOpened(openedId);
+            }
         }
     }
 
@@ -764,6 +833,7 @@ public final class MainActivity extends Activity {
         query = "";
         restoreScroll = -1;
         if (item != null) rememberOpened(item.id());
+        else toast("这条事项已变化或已移除，请重新打开事项或查询");
         setIntent(new Intent(this, MainActivity.class));
     }
 
@@ -863,7 +933,56 @@ public final class MainActivity extends Activity {
         render(keepScroll, null);
     }
 
+    private void renderOnboarding() {
+        bottomNavigation = null;
+        sourceNav = null;
+        activeNav = null;
+        nearestDeadline = null;
+        detailDeadlineCard = null;
+        queryReturnButton = null;
+        timeline = null;
+        dateTail = null;
+        dateLayout = null;
+        scroll = null;
+        root.removeAllViews();
+
+        var page = ui.column();
+        page.setPadding(ui.dp(28), ui.dp(72), ui.dp(28), ui.dp(32));
+
+        var heading = ui.text("把作业和截止日期放在一起", PAGE_TITLE_SIZE, ui.colors.ink(), true);
+        heading.setGravity(Gravity.START);
+        ui.heading(heading);
+        ui.add(page, heading, 0);
+
+        var explanation = ui.text("先用一种方式添加，其他来源以后随时设置。", BODY_SIZE + 1, ui.colors.muted(), false);
+        explanation.setGravity(Gravity.START);
+        ui.add(page, explanation, 10);
+
+        ui.add(page, ui.button("连接课程平台", true,
+                () -> finishOnboarding(() -> addCourseHomework(IntakeConnections.Course.CHOOSE))), 36);
+        ui.add(page, ui.button("粘贴文字或链接", false,
+                () -> finishOnboarding(() -> importDialog("", ""))), 10);
+        ui.add(page, ui.button("读取群消息通知", false, () -> finishOnboarding(this::enableCapture)), 10);
+
+        var captureDetail = ui.text("QQ / 微信", CAPTION_SIZE + 1, ui.colors.muted(), false);
+        captureDetail.setGravity(Gravity.CENTER_HORIZONTAL);
+        ui.add(page, captureDetail, 6);
+
+        var later = ui.quietButton("稍后再设置", () -> finishOnboarding(null));
+        ui.add(page, later, 18);
+
+        scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        scroll.addView(centeredColumn(page, 420));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
     private void render(boolean keepScroll, CompletionAnchor anchor) {
+        if (onboardingActive) {
+            renderOnboarding();
+            return;
+        }
         dates.clear();
         displays.clear();
         itemRules = preferences.itemRules();
@@ -1137,11 +1256,7 @@ public final class MainActivity extends Activity {
     }
 
     private void checkAllSources() {
-        if (!IntakeCheckAll.start(this, report -> {
-            if (isFinishing() || isDestroyed()) return;
-            sourceCheckFeedback = report.feedback();
-            if (sourcePage()) render(true);
-        })) return;
+        if (!IntakeCheckAll.start(this)) return;
         sourceCheckFeedback = "";
         if (sourcePage()) render(true);
     }
@@ -1152,7 +1267,7 @@ public final class MainActivity extends Activity {
         var status = deadlineStatus(entry, point(entry));
         var card = ui.column();
         card.setPadding(ui.dp(18), 0, ui.dp(18), ui.dp(7));
-        if (date == null) ui.add(card, ui.deadlineText("截止时间待确认", 12, status, false), 0);
+        if (date == null) ui.add(card, ui.deadlineText(Timeline.WAITING_FOR_DATE, 12, status, false), 0);
         else if (getResources().getConfiguration().screenHeightDp < 420) {
             var text = DeadlinePresentation.card(date, System.currentTimeMillis(), ZoneId.systemDefault(), false).time();
             ui.add(card, ui.deadlineText(text + " 截止", 12, status, false), 0);
@@ -2158,24 +2273,29 @@ public final class MainActivity extends Activity {
             var source = entry.due() == null ? store.recoveredDeadline(entry, itemRules, itemRoster) : HomeworkDates.fromTime(entry.due(), false, zone);
             String basis = "本机校正" + (source != null && !source.equals(correction) ? " · 来源 " + DeadlineEdit.display(source, zone) : "");
             ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);
-            addDetailReminder(body, entry);
+            addDeadlineNotice(body, entry, correction);
         } else if (!cancelled && entry.due() != null) {
             String deadline = entry.kind() == Intake.Kind.SCHEDULE ? "开始  " : entry.kind() == Intake.Kind.OTHER ? "事项时间  "
                     : entry.kind() == Intake.Kind.EVENT ? "报名截止  " : originalDeadline ? "原截止  " : "截止  ";
             ui.add(body, knownDeadline(entry, deadline + Reminders.date(entry.due()), status, originalDeadline), 11);
-            addDetailReminder(body, entry);
+            addDeadlineNotice(body, entry, HomeworkDates.fromTime(entry.due(), false, ZoneId.systemDefault()));
         } else if (!cancelled && recoveredDate(entry) != null) {
             var found = recoveredDate(entry);
             String when = found.point(ZoneId.systemDefault()).recoveredCaption(entry.kind());
             if (originalDeadline && when.startsWith("截止")) when = "原" + when;
             ui.add(body, knownDeadline(entry, when, status, originalDeadline), 11);
-            if (!found.approximate()) {
-                String basis = found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
-                ui.add(body, ui.text(basis, 12, ui.colors.muted(), false), 4);
+            if (found.time() == null) ui.add(body, ui.text(Timeline.TIME_PENDING, 12, ui.colors.muted(), false), 4);
+            if (found.approximate()) {
+                ui.add(body, ui.text(DeadlinePresentation.APPROXIMATE_BASIS + "，" + DeadlinePresentation.APPROXIMATE_REMINDER,
+                        12, ui.colors.muted(), false), 4);
+                addCorrectionAction(body, entry);
+            } else {
+                addDeadlineNotice(body, entry, found);
+                if (found.time() == null) addCorrectionAction(body, entry);
             }
-            if (found.exactTime() != null) addDetailReminder(body, entry);
         } else if (!cancelled && !entry.general().status().awaitingDeadline() && (entry.kind() == Intake.Kind.EVENT || entry.kind() == Intake.Kind.HOMEWORK)) {
-            ui.add(body, ui.deadlineText("截止时间待确认", 13, status, false), 11);
+            ui.add(body, ui.deadlineText(Timeline.WAITING_FOR_DATE, 13, status, false), 11);
+            addCorrectionAction(body, entry);
         }
         if (entry.done() && entry.general().status().awaitingDeadline()) ui.add(body, ui.deadlineText(entry.general().status().label, 13, status, false), 6);
         if (!cancelled && applicationDeadlineConflict(entry)) ui.add(body, ui.deadlineText(Timeline.APP_DEADLINE_CONFLICT, 13, status, false), 6);
@@ -2643,8 +2763,17 @@ public final class MainActivity extends Activity {
         }
         ui.line(rules, SPACING_SMALL);
         ui.add(rules, settingsHeading("提醒通知", BODY_SIZE), SPACING_MEDIUM);
-        var reminder = Reminders.enabled(this) ? "管理EasyDDL的提醒通知" : "允许EasyDDL发送提醒";
-        ui.add(rules, ui.actionRow(ui.quietButton(reminder, this::requestReminderPermission)), 4);
+        String reminderStatus;
+        String reminderAction;
+        switch (Reminders.notificationState(this)) {
+            case ALLOWED -> { reminderStatus = "提醒通知已开启"; reminderAction = "管理EasyDDL的提醒通知"; }
+            case PERMISSION_DENIED -> { reminderStatus = "通知权限未开启，到点不会提醒"; reminderAction = "允许通知"; }
+            case APP_DISABLED -> { reminderStatus = "系统已关闭EasyDDL的通知，到点不会提醒"; reminderAction = "去系统设置开启"; }
+            case CHANNEL_DISABLED -> { reminderStatus = "「事项提醒」频道已关闭，到点不会提醒"; reminderAction = "去系统设置开启"; }
+            default -> { reminderStatus = "提醒通知状态待确认"; reminderAction = "检查通知设置"; }
+        }
+        ui.add(rules, ui.text(reminderStatus, CAPTION_SIZE, ui.colors.muted(), false), 4);
+        ui.add(rules, ui.actionRow(ui.quietButton(reminderAction, this::requestReminderPermission)), 4);
         ui.add(rulesSection, rules, SPACING_SMALL);
 
         ui.add(devicesSection, settingsHeading("设备与同步", 17), 0);
@@ -2891,19 +3020,26 @@ public final class MainActivity extends Activity {
     }
 
     private void requestReminderPermission() {
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 42);
-        } else {
-            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        if (Reminders.notificationState(this) == Reminders.NotificationState.PERMISSION_DENIED
+                && Build.VERSION.SDK_INT >= 33 && !reminderPermissionRequested) {
+            reminderPermissionRequested = true;
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REMINDER_PERMISSION);
+            return;
+        }
+        if (!openSystemSettings(Reminders.notificationSettings(this), REMINDER_SETTINGS)) {
+            toast("无法打开系统通知设置，请在系统设置中搜索 EasyDDL。");
         }
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
-        if (code == 42) {
+        if (code != REMINDER_PERMISSION) return;
+        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+        if (granted) {
             Reminders.schedule(this);
-            render(true);
-        }
+            toast("提醒通知已开启");
+        } else toast("通知权限未开启，可在系统设置中允许。");
+        if (settingsOpen) render(true);
     }
 
     private void openLink(String link) {
@@ -5475,6 +5611,21 @@ public final class MainActivity extends Activity {
         }
         previewAgendaAction("设置事项提醒", edit.description(), rows, "应用提醒", "已更新 " + targets.size() + " 项提醒",
                 () -> store.applyReminder(targets, edit));
+    }
+
+    private void addDeadlineNotice(LinearLayout body, InboxStore.Entry entry, HomeworkDates.Date date) {
+        String notice = DeadlinePresentation.reminderNotice(date, System.currentTimeMillis(), ZoneId.systemDefault());
+        if (!notice.isEmpty()) ui.add(body, ui.text(notice, 12, ui.colors.muted(), false), 4);
+        else addDetailReminder(body, entry);
+    }
+
+    private void addCorrectionAction(LinearLayout body, InboxStore.Entry entry) {
+        if (entry.done() || entry.submitted() || !DeadlineEdit.eligible(entry.kind(), entry.general())) return;
+        ui.add(body, ui.actionRow(ui.quietButton("校正截止时间", () -> {
+            var target = store.deadlineTarget(entry.id());
+            if (target == null) toast(AgendaSelection.STALE);
+            else composeInstruction(target);
+        })), 4);
     }
 
     private void addDetailReminder(LinearLayout body, InboxStore.Entry entry) {
