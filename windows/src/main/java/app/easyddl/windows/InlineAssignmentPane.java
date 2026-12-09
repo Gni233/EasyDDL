@@ -78,9 +78,7 @@ final class InlineAssignmentPane extends JPanel {
         header.setBackground(Theme.SURFACE);
         header.setBorder(BorderFactory.createEmptyBorder(5, 12, 5, 4));
         header.add(caption, BorderLayout.CENTER);
-        header.add(Theme.button("事项摘要", false, event -> {
-            if (preview != null || confirmLeave()) summary();
-        }), BorderLayout.EAST);
+        header.add(Theme.button("事项摘要", false, event -> returnToSummary()), BorderLayout.EAST);
         work.add(header, BorderLayout.NORTH);
         form.setBackground(Theme.SURFACE);
         form.getAccessibleContext().setAccessibleName("官方作答页");
@@ -422,6 +420,10 @@ final class InlineAssignmentPane extends JPanel {
         Object[] choices = {"继续作答", leave};
         return JOptionPane.showOptionDialog(this, explanation, "作答未保存", JOptionPane.DEFAULT_OPTION,
                 JOptionPane.WARNING_MESSAGE, null, choices, choices[0]) == 1;
+    }
+
+    void returnToSummary() {
+        if (active == null || preview != null || confirmLeave()) summary();
     }
 
     void summary() {

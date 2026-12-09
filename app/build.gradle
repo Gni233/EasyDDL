@@ -32,8 +32,8 @@ android {
         applicationId 'app.easyddl.android'
         minSdk 26
         targetSdk 35
-        versionCode 276
-        versionName '0.5.169'
+        versionCode 277
+        versionName '0.5.170'
         buildConfigField 'String', 'GITHUB_SYNC_CLIENT', '"' + githubClient + '"'
         buildConfigField 'String', 'GITHUB_SYNC_SLUG', '"' + githubSlug + '"'
         buildConfigField 'String', 'FEEDBACK_URL', groovy.json.JsonOutput.toJson(feedbackUrl)

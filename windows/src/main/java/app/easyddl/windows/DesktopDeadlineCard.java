@@ -27,6 +27,7 @@ import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
 import java.awt.Window;
+import java.awt.event.ActionListener;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
@@ -195,9 +196,11 @@ final class DesktopDeadlineCard {
         if (current.equals(shown)) return;
         var focused = window.getFocusOwner();
         Object ref = focused instanceof JButton button ? button.getClientProperty("agenda.ref") : null;
+        String action = focused instanceof JButton button ? button.getActionCommand() : "";
         rows.removeAll();
         if (current.isEmpty()) {
-            var empty = Theme.button("打开事项", false, event -> open.accept(null));
+            var empty = cardAction("打开事项", event -> open.accept(null));
+            empty.setFont(Theme.font(app.easyddl.core.VisualMetrics.SUPPORTING_TEXT_SIZE, false));
             empty.getAccessibleContext().setAccessibleDescription("暂无即将截止的事项");
             var caption = Theme.label("暂无即将截止的事项", app.easyddl.core.VisualMetrics.BODY_TEXT_SIZE,
                     Theme.MUTED, false);
@@ -211,7 +214,10 @@ final class DesktopDeadlineCard {
             rows.add(row);
             if (Objects.equals(ref, entry.ref())) {
                 for (var child : row.getComponents()) {
-                    if (child instanceof JButton button) { button.requestFocusInWindow(); break; }
+                    if (child instanceof JButton button && action.equals(button.getActionCommand())) {
+                        button.requestFocusInWindow();
+                        break;
+                    }
                 }
             }
         }
@@ -264,8 +270,9 @@ final class DesktopDeadlineCard {
         heading.add(countdown);
         header.add(heading, BorderLayout.CENTER);
 
-        close = Theme.quietButton("×", event -> toggle());
+        close = cardAction("×", event -> toggle());
         close.setFont(Theme.font(16, false));
+        close.setForeground(Theme.MUTED);
         close.setBorder(BorderFactory.createEmptyBorder(2, 8, 2, 8));
         close.setRequestFocusEnabled(false);
         close.getAccessibleContext().setAccessibleName("关闭最近DDL");
@@ -319,16 +326,13 @@ final class DesktopDeadlineCard {
 
     private JPanel entryRow(int index, WidgetAgenda.Row entry) {
         boolean lead = index == 0;
-        var row = new JPanel(new BorderLayout(4, 0)) {
-            @Override protected void paintComponent(Graphics canvas) {
-                if (lead) Theme.paintRounded(canvas, 0, 0, getWidth(), getHeight(), 8, Theme.RAIL, null);
-            }
-        };
+        var row = new JPanel(new BorderLayout());
         row.setOpaque(false);
 
-        var openButton = Theme.quietButton("", event -> open.accept(entry.ref()));
+        var openButton = cardAction("", event -> open.accept(entry.ref()));
         openButton.setLayout(new BorderLayout(7, 0));
-        openButton.setBorder(BorderFactory.createEmptyBorder(4, 9, 4, 4));
+        openButton.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 0));
+        openButton.setActionCommand("summary");
         openButton.putClientProperty("agenda.ref", entry.ref());
         var title = Theme.ellipsisLabel(entry.title(),
                 lead ? app.easyddl.core.VisualMetrics.ITEM_TITLE_SIZE : app.easyddl.core.VisualMetrics.BODY_TEXT_SIZE,
@@ -336,17 +340,40 @@ final class DesktopDeadlineCard {
         openButton.add(title, BorderLayout.CENTER);
         openButton.add(Theme.label(entry.deadlineLabel(), app.easyddl.core.VisualMetrics.SUPPORTING_TEXT_SIZE,
                 entry.urgent() ? Theme.urgentText : Theme.MUTED, false), BorderLayout.EAST);
-        openButton.getAccessibleContext().setAccessibleName(entry.title() + "，" + entry.deadlineLabel() + "，打开详情");
+        openButton.getAccessibleContext().setAccessibleName(entry.title() + "，" + entry.deadlineLabel() + "，打开事项摘要");
         row.add(openButton, BorderLayout.CENTER);
 
-        var submitButton = Theme.quietButton("›", event -> submit.accept(entry.ref()));
-        submitButton.setFont(Theme.font(16, false));
-        submitButton.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
+        var submitButton = cardAction("›", event -> submit.accept(entry.ref()));
+        submitButton.setFont(Theme.font(21, false));
+        submitButton.setForeground(Theme.MUTED);
+        submitButton.setBorder(BorderFactory.createEmptyBorder(0, 12, 2, 8));
+        submitButton.setActionCommand("submission");
         submitButton.putClientProperty("agenda.ref", entry.ref());
         submitButton.setToolTipText("打开「" + entry.title() + "」的提交入口");
-        submitButton.getAccessibleContext().setAccessibleName("提交 " + entry.title());
+        submitButton.getAccessibleContext().setAccessibleName("打开提交页，" + entry.title());
         row.add(submitButton, BorderLayout.EAST);
         return row;
+    }
+
+    private static JButton cardAction(String text, ActionListener action) {
+        var button = new JButton(text) {
+            @Override protected void paintComponent(Graphics canvas) {
+                super.paintComponent(canvas);
+                if (hasFocus()) {
+                    canvas.setColor(Theme.MUTED);
+                    canvas.drawLine(8, getHeight() - 3, getWidth() - 8, getHeight() - 3);
+                }
+            }
+        };
+        button.setOpaque(false);
+        button.setContentAreaFilled(false);
+        button.setBorderPainted(false);
+        button.setFocusPainted(false);
+        button.setRequestFocusEnabled(false);
+        button.setForeground(Theme.INK);
+        button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        button.addActionListener(action);
+        return button;
     }
 
     private void trackHover(Component component) {

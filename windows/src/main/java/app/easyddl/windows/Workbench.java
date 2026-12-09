@@ -608,33 +608,11 @@ public final class Workbench {
     }
 
     private JComponent onboardingPage() {
-        var card = new JPanel() {
-            @Override protected void paintComponent(Graphics canvas) {
-                paintRounded(canvas, 0, 0, getWidth(), getHeight(), CARD_RADIUS, SURFACE, EDGE);
-            }
-        };
-        card.setLayout(new javax.swing.BoxLayout(card, javax.swing.BoxLayout.Y_AXIS));
-        card.setOpaque(false);
-        card.setBorder(BorderFactory.createEmptyBorder(SPACING_LARGE + 8, SPACING_LARGE + 12,
-                SPACING_LARGE + 8, SPACING_LARGE + 12));
-        add(card, label("作业截止，集中查看", PAGE_TITLE_SIZE, INK, true), SPACING_SMALL);
-        add(card, label("从课程平台、粘贴内容或群通知汇入；到期会在桌面卡片和系统通知里提醒。",
-                BODY_SIZE, BODY, false), SPACING_LARGE);
-        add(card, button("连接课程平台", true,
-                event -> completeOnboarding(() -> addCourseHomework(IntakeConnections.Course.CHOOSE))), SPACING_SMALL);
-        add(card, button("粘贴文字或链接", false, event -> completeOnboarding(this::importText)), SPACING_SMALL);
-        var chat = row(SURFACE, FlowLayout.LEFT);
-        chat.add(button("读取群消息通知", false, event -> completeOnboarding(this::toggleNotifications)));
-        chat.add(label("QQ / 微信", CAPTION_SIZE, MUTED, false));
-        add(card, chat, SPACING_LARGE);
-        add(card, quietButton("稍后再设置", event -> completeOnboarding(null)), 0);
-
-        var page = new JPanel(new java.awt.GridBagLayout());
-        page.setBackground(PAPER);
-        var constraints = new java.awt.GridBagConstraints();
-        constraints.insets = new java.awt.Insets(SPACING_LARGE, SPACING_LARGE, SPACING_LARGE, SPACING_LARGE);
-        page.add(card, constraints);
-        return page;
+        return WindowsOnboarding.page(
+                () -> completeOnboarding(() -> addCourseHomework(IntakeConnections.Course.CHOOSE)),
+                () -> completeOnboarding(this::importText),
+                () -> completeOnboarding(this::toggleNotifications),
+                () -> completeOnboarding(null));
     }
 
     /**
@@ -1012,7 +990,7 @@ public final class Workbench {
                     : "这条事项没有可用的提交入口，已打开详情。");
             return;
         }
-        openDesktopCardItem(ref);
+        if (!selectDesktopCardItem(ref)) return;
         var current = inbox.item(item.id());
         if (current == null) {
             status.setText("这条事项已更新或移除，已在详情中重新读取。");
@@ -1490,6 +1468,10 @@ public final class Workbench {
     }
 
     private void openDesktopCardItem(AgendaSelection.Ref ref) {
+        if (selectDesktopCardItem(ref)) inlineAssignment.returnToSummary();
+    }
+
+    private boolean selectDesktopCardItem(AgendaSelection.Ref ref) {
         restoreMainWindow();
         var item = ref == null ? null : inbox.rememberedItem(ref);
         if (item == null) {
@@ -1498,15 +1480,15 @@ public final class Workbench {
                 status.setText("这条事项已移除");
                 desktopDeadlineCard.refresh();
             }
-        } else {
-            if (settingsWindow != null && settingsWindow.isDisplayable()) settingsWindow.dispose();
-            recoveredView = null;
-            updateReview = null;
-            dayFilter = null;
-            channel = null;
-            search.setText("");
-            openDetails(item.id());
+            return false;
         }
+        if (settingsWindow != null && settingsWindow.isDisplayable()) settingsWindow.dispose();
+        recoveredView = null;
+        updateReview = null;
+        dayFilter = null;
+        channel = null;
+        search.setText("");
+        return openDetails(item.id());
     }
 
     private boolean showRecovered(List<AgendaSelection.Ref> refs) {
