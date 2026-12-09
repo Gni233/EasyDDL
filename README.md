@@ -31,7 +31,7 @@ EasyDDL 是一款面向学生的作业截止日期（DDL）工具。它汇总不
 
 ## 下载
 
-打开 [GitHub Releases](https://github.com/Gni233/EasyDDL/releases) 选择安装包。Windows 可使用 EXE 安装版或便携 ZIP，Android 下载 APK。
+打开 [GitHub Releases](https://github.com/Gni233/EasyDDL/releases) 选择安装包。Windows 日常使用可选 EXE 安装版，Android 下载 APK。
 
 | 文件 | 适用场景 |
 | --- | --- |
@@ -183,6 +183,14 @@ Windows 数据目录：`%LOCALAPPDATA%\EasyDdl`。
 脚本输出便携 ZIP 和 Windows 11 通知 MSIX。安装通知测试包前需导入随包公钥证书。
 
 传入 `-InnoSetupCompiler <ISCC.exe 路径>` 可同时生成 `easyddl-win-setup-x64-版本号.exe`。如需随包提供简体中文安装界面，可传入 `-InnoSetupChineseMessages <ChineseSimplified.isl 路径>`。
+
+正式版使用 `-Release` 构建。编译器可通过 `-InnoSetupCompiler`、`EASYDDL_INNO_SETUP_COMPILER` 或 PATH 提供，通过 `-SigningThumbprint` 指定签名证书。
+
+```powershell
+./windows/build.ps1 -Release -Jdk <JDK目录> -InnoSetupCompiler <ISCC.exe路径> -SigningThumbprint <证书指纹>
+```
+
+每次 Windows 正式发布都上传 EXE 安装版、便携 ZIP、通知版 MSIX 和证书，并将 EXE 一并写入发布页的 `SHA256SUMS.txt`。
 
 ### Android
 

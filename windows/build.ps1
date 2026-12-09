@@ -8,8 +8,9 @@ param(
     [string] $GitHubAppClientId = $env:EASYDDL_GITHUB_APP_CLIENT_ID,
     [string] $GitHubAppSlug = $env:EASYDDL_GITHUB_APP_SLUG,
     [string] $BuildRoot = '',
-    [string] $InnoSetupCompiler = '',
+    [string] $InnoSetupCompiler = $env:EASYDDL_INNO_SETUP_COMPILER,
     [string] $InnoSetupChineseMessages = '',
+    [switch] $Release,
     [switch] $KeepAppImage,
     [string] $DeliveryDirectory = '',
     [switch] $KeepStaging
@@ -18,6 +19,16 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../tools/PackageDelivery.ps1')
 . (Join-Path $PSScriptRoot '../tools/JavaDependencies.ps1')
+if ($Release -and !$InnoSetupCompiler) {
+    $innoCommand = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($innoCommand) { $InnoSetupCompiler = $innoCommand.Source }
+}
+if ($Release -and !$InnoSetupCompiler) {
+    throw 'A Windows release includes an EXE installer. Provide -InnoSetupCompiler or put ISCC.exe on PATH.'
+}
+if ($Release -and !$SigningThumbprint) {
+    throw 'Provide -SigningThumbprint to sign the Windows release installer and notification package.'
+}
 if ($DeliveryDirectory) {
     if (!$SigningThumbprint) { throw 'Direct delivery requires -SigningThumbprint for a verified Windows notification package.' }
     $DeliveryDirectory = Confirm-PlainDirectory $DeliveryDirectory
