@@ -8,6 +8,8 @@ param(
     [string] $GitHubAppClientId = $env:EASYDDL_GITHUB_APP_CLIENT_ID,
     [string] $GitHubAppSlug = $env:EASYDDL_GITHUB_APP_SLUG,
     [string] $BuildRoot = '',
+    [string] $InnoSetupCompiler = '',
+    [string] $InnoSetupChineseMessages = '',
     [switch] $KeepAppImage,
     [string] $DeliveryDirectory = '',
     [switch] $KeepStaging
@@ -34,7 +36,14 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.170'
+$version = '0.5.171'
+if ($InnoSetupCompiler) {
+    $InnoSetupCompiler = (Get-Item -LiteralPath $InnoSetupCompiler).FullName
+}
+if ($InnoSetupChineseMessages) {
+    if (!$InnoSetupCompiler) { throw 'Specify -InnoSetupCompiler to build a localized EXE installer.' }
+    $InnoSetupChineseMessages = (Get-Item -LiteralPath $InnoSetupChineseMessages).FullName
+}
 if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
@@ -199,6 +208,21 @@ try {
     & $nativeCompiler @hostArguments
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows assignment host.' }
 
+    $installer = $null
+    if ($InnoSetupCompiler) {
+        $setupArgs = @(
+            "/DEasyDDLVersion=$version", "/DEasyDDLImage=$appDir",
+            "/DEasyDDLOutput=$work", "/DEasyDDLIcon=$icoPath"
+        )
+        if ($InnoSetupChineseMessages) { $setupArgs += "/DEasyDDLChineseMessages=$InnoSetupChineseMessages" }
+        $setupArgs += Join-Path $nativeDir 'EasyDDL.iss'
+        & $InnoSetupCompiler @setupArgs
+        $installer = Join-Path $work "easyddl-win-setup-x64-$version.exe"
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw 'Could not build the Windows EXE installer.'
+        }
+    }
+
     $zip = Join-Path $work "easyddl-win-x64-$version.zip"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
@@ -230,8 +254,10 @@ try {
             throw 'The selected certificate must have the EasyDdl Development publisher and a private key.'
         }
         $signTool = Join-Path (Split-Path $makeAppx -Parent) 'signtool.exe'
-        & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint $msix
-        if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Windows notification package.' }
+        $signTargets = @($msix)
+        if ($installer) { $signTargets += $installer }
+        & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint @signTargets
+        if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Windows packages.' }
         $publicCert = Join-Path $work 'easyddl-notifications-dev.cer'
         Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
     }
@@ -241,6 +267,7 @@ try {
     }
     $files = [ordered] @{}
     if ($SigningThumbprint) { $files[[IO.Path]::GetFileName($publicCert)] = $publicCert }
+    if ($installer) { $files[[IO.Path]::GetFileName($installer)] = $installer }
     foreach ($file in @($zip, $msix)) { $files[[IO.Path]::GetFileName($file)] = $file }
     if ($KeepAppImage) { Write-Output (Join-Path $appDir 'EasyDDL.exe') }
     foreach ($art in (Publish-VerifiedPackages $deliveryTarget $files)) {

@@ -31,10 +31,11 @@ EasyDDL 是一款面向学生的作业截止日期（DDL）工具。它汇总不
 
 ## 下载
 
-打开 [GitHub Releases](https://github.com/Gni233/EasyDDL/releases) 选择安装包。Windows 推荐便携 ZIP，Android 下载 APK。
+打开 [GitHub Releases](https://github.com/Gni233/EasyDDL/releases) 选择安装包。Windows 可使用 EXE 安装版或便携 ZIP，Android 下载 APK。
 
 | 文件 | 适用场景 |
 | --- | --- |
+| `easyddl-win-setup-x64-版本号.exe` | Windows x64，双击为当前账号安装，可从开始菜单打开 |
 | `easyddl-win-x64-版本号.zip` | Windows x64，解压后打开 EasyDDL |
 | `easyddl-android-版本号.apk` | Android 8.0 及以上 |
 | `easyddl-win-notifications-x64-版本号.msix` | Windows 11 x64，使用系统通知收集时选这个版本，并同时下载随附的公钥证书 |
@@ -72,7 +73,7 @@ Windows 和 Android 都可以从系统通知收录 QQ、微信消息。Android �
 
 ### Windows
 
-1. 将 Windows x64 便携包完整解压到一个文件夹，再打开 `EasyDDL.exe`。课程登录和作答使用 Microsoft Edge WebView2 运行时。
+1. 双击 Windows x64 EXE 安装包，可从开始菜单打开 EasyDDL。也可以完整解压便携 ZIP，再打开 `EasyDDL.exe`。课程登录和作答使用 Microsoft Edge WebView2 运行时。
 2. 首次打开，点「汇入课程作业」，在应用内登录国科大在线。
 3. 想收集群聊作业，在「汇入」里设置 QQ / 微信范围，或在「群聊同步」里按需补收聊天历史。
 4. 在「设置 → 最近DDL」把卡片添加到桌面；系统托盘可用时，之后关闭主窗口会转入托盘，卡片和提醒继续运行。
@@ -180,6 +181,8 @@ Windows 数据目录：`%LOCALAPPDATA%\EasyDdl`。
 ```
 
 脚本输出便携 ZIP 和 Windows 11 通知 MSIX。安装通知测试包前需导入随包公钥证书。
+
+传入 `-InnoSetupCompiler <ISCC.exe 路径>` 可同时生成 `easyddl-win-setup-x64-版本号.exe`。如需随包提供简体中文安装界面，可传入 `-InnoSetupChineseMessages <ChineseSimplified.isl 路径>`。
 
 ### Android
 

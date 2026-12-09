@@ -50,6 +50,8 @@ final class WorkbenchPages extends JLayeredPane {
 
     boolean is(Page page) { return !onboarding && current == page; }
 
+    boolean showingOnboarding() { return onboarding; }
+
     /** Shows the first-run card without adding it to the main navigation. */
     void showOnboarding(JComponent content) {
         if (!hasOnboarding()) {

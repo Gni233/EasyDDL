@@ -371,7 +371,7 @@ public final class Workbench {
         this.inbox = inbox;
         this.appearance = appearance;
         this.updates = new WindowsUpdates(inbox.directory(), frame, this::exitForUpdate,
-                () -> !firstRun && (settingsWindow == null || !settingsWindow.isShowing()),
+                () -> !workspace.showingOnboarding() && (settingsWindow == null || !settingsWindow.isShowing()),
                 () -> openSettings(SettingsView.Group.GENERAL));
         this.onboarding = new OnboardingState(inbox.directory());
         this.loginLaunch = WindowsLoginLaunch.current();
@@ -581,11 +581,11 @@ public final class Workbench {
         workspace = new WorkbenchPages(navigation, content());
         frame.setContentPane(workspace);
         frame.getRootPane().registerKeyboardAction(event -> {
-            if (!firstRun) importText();
+            if (!workspace.showingOnboarding()) importText();
         }, KeyStroke.getKeyStroke(KeyEvent.VK_V,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
         frame.getRootPane().registerKeyboardAction(event -> {
-            if (firstRun) return;
+            if (workspace.showingOnboarding()) return;
             showAgendaPage();
             if (workspace.is(WorkbenchPages.Page.AGENDA) && inboxActions.isShowing()) setSearchVisible(true);
         }, KeyStroke.getKeyStroke(KeyEvent.VK_F,
@@ -615,19 +615,30 @@ public final class Workbench {
                 () -> completeOnboarding(null));
     }
 
+    private void replayOnboarding() {
+        if (workspace.is(WorkbenchPages.Page.AGENDA)) {
+            if (!inlineAssignment.confirmLeave()) return;
+            inlineAssignment.showing(false);
+        }
+        if (settingsWindow != null) settingsWindow.dispose();
+        workspace.showOnboarding(onboardingPage());
+    }
+
     /**
      * Records completion first, then returns to the agenda, then runs the chosen existing action.
      * A failed write keeps the first-run card visible instead of pretending the setup finished.
      */
     private void completeOnboarding(Runnable action) {
-        try {
-            onboarding.markComplete();
-        } catch (IOException failure) {
-            JOptionPane.showMessageDialog(frame, "无法保存首次使用设置，暂时不能继续。\n数据目录："
-                    + inbox.directory() + "\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
-            return;
+        if (firstRun) {
+            try {
+                onboarding.markComplete();
+            } catch (IOException failure) {
+                JOptionPane.showMessageDialog(frame, "无法保存首次使用设置，暂时不能继续。\n数据目录："
+                        + inbox.directory() + "\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+            firstRun = false;
         }
-        firstRun = false;
         showAgendaPage();
         if (action != null) SwingUtilities.invokeLater(action);
         else SwingUtilities.invokeLater(updates::showNotice);
@@ -713,6 +724,7 @@ public final class Workbench {
         var demo = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         demo.add(button("载入示例", false, event -> sample()));
         demo.add(button("清除示例", false, event -> clearSample()));
+        demo.add(quietButton("使用引导", event -> replayOnboarding()));
         add(examples, demo, 0);
         add(general, examples, SPACING_SMALL);
         if (tray == null) add(general, quietButton("退出 EasyDDL", event -> requestExit()), SPACING_SMALL);
