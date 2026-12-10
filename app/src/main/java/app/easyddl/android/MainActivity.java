@@ -161,6 +161,7 @@ public final class MainActivity extends Activity {
     private CourseDiscovery courseDiscovery;
     private CourseAssignmentPane assignmentPane;
     private boolean onboardingActive;
+    private boolean onboardingReplay;
     private CourseContentReader assignmentContent;
     private String assignmentContentAddress;
     private boolean assignmentContentNeedsLogin;
@@ -497,6 +498,7 @@ public final class MainActivity extends Activity {
         boolean existingInbox = getDatabasePath("easyddl-inbox.db").exists();
         onboardingActive = saved != null ? saved.getBoolean("onboardingActive", false)
                 : !preferences.onboardingCompleted() && !existingInbox && Intent.ACTION_MAIN.equals(getIntent().getAction());
+        onboardingReplay = onboardingActive && saved != null && saved.getBoolean("onboardingReplay");
         store = new InboxStore(this);
         courseDrafts = new CourseSummaryDrafts(this);
         model = new ModelClient(this);
@@ -603,6 +605,7 @@ public final class MainActivity extends Activity {
         var position = recoveredView == null ? agendaPosition() : recoveredView.previous();
         out.putLong("openedId", position.opened());
         out.putBoolean("onboardingActive", onboardingActive);
+        out.putBoolean("onboardingReplay", onboardingReplay);
         if (assignmentPane != null && assignmentInformation) out.putBoolean("assignmentInformation", true);
         out.putBoolean("settings", position.settings());
         out.putBoolean("sourcesOpen", sourcesOpen);
@@ -681,6 +684,10 @@ public final class MainActivity extends Activity {
 
     private void completeOnboarding() {
         onboardingActive = false;
+        if (onboardingReplay) {
+            onboardingReplay = false;
+            return;
+        }
         if (!preferences.markOnboardingCompleted()) toast("无法保存首次使用状态，下次可能再次显示引导。");
     }
 
@@ -691,6 +698,13 @@ public final class MainActivity extends Activity {
         render(false);
         if (action != null) action.run();
         else main.post(this::showUpdateIfReady);
+    }
+
+    private void replayOnboarding() {
+        onboardingReplay = true;
+        onboardingActive = true;
+        openedId = -1;
+        openItemsPage();
     }
 
     @Override protected void onPause() {
@@ -3014,7 +3028,7 @@ public final class MainActivity extends Activity {
         ui.add(tools, ui.actionRow(ui.button("体验示例", false, this::loadDemo), ui.quietButton("清除示例", () -> {
             store.deleteDemo();
             toast("示例已清除");
-        })), 5);
+        }), ui.quietButton("使用引导", this::replayOnboarding)), 5);
         ui.add(body, tools, SPACING_SMALL);
         var version = ui.text("EasyDDL · Android " + BuildConfig.VERSION_NAME, CAPTION_SIZE, ui.colors.muted(), false);
         version.setGravity(Gravity.CENTER_HORIZONTAL);
