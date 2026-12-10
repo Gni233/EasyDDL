@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 
 /** Keeps both update screens in step with the download and installation handoff. */
 public final class UpdateSession implements AutoCloseable {
+    public static final int NOTICE_MILLIS = 8_000;
     public enum Phase { IDLE, CHECKING, CURRENT, AVAILABLE, DOWNLOADING, READY, VERIFYING }
 
     public record Screen(Phase phase, ReleaseUpdates.Release release, long received, String feedback) {
@@ -47,6 +48,7 @@ public final class UpdateSession implements AutoCloseable {
     }
 
     private final Path directory;
+    private final Path preferenceDirectory;
     private final ReleaseUpdates.Kind kind;
     private final String version;
     private final Executor ui;
@@ -61,8 +63,10 @@ public final class UpdateSession implements AutoCloseable {
     private String lastNotice;
     private boolean closed;
 
-    public UpdateSession(Path directory, ReleaseUpdates.Kind kind, String version, Executor ui, Consumer<Screen> changed) {
+    public UpdateSession(Path directory, Path preferenceDirectory, ReleaseUpdates.Kind kind, String version,
+                         Executor ui, Consumer<Screen> changed) {
         this.directory = directory;
+        this.preferenceDirectory = preferenceDirectory;
         this.kind = kind;
         this.version = version;
         this.ui = ui;
@@ -73,23 +77,38 @@ public final class UpdateSession implements AutoCloseable {
     public Screen screen() { return screen; }
 
     /** Called when the app can show a foreground update notice. */
-    public ReleaseUpdates.Release takeNotice(Path data) {
+    public ReleaseUpdates.Release takeNotice() {
         var release = screen.release();
         if (closed || !announceAutomatically || release == null || screen.busy()) return null;
         announceAutomatically = false;
         if (lastNotice != null && !ReleaseUpdates.newer(release.version(), lastNotice)) return null;
         lastNotice = release.version();
-        var remembered = data.resolve("update-notice-" + kind.name().toLowerCase(Locale.ROOT) + ".txt");
+        var remembered = mutedNotice();
         try {
             if (Files.exists(remembered) && Files.size(remembered) <= 32) {
                 String previous = new String(Files.readAllBytes(remembered), StandardCharsets.UTF_8).trim();
                 if (ReleaseUpdates.validVersion(previous) && !ReleaseUpdates.newer(release.version(), previous)) return null;
             }
-            Files.write(remembered, release.version().getBytes(StandardCharsets.UTF_8));
         } catch (IOException ignored) {
-            // The in-memory version still prevents repeated notices in this session.
+            // A missing preference should not hide an available update.
         }
         return release;
+    }
+
+    public void muteNotice(ReleaseUpdates.Release release) throws IOException {
+        if (release == null || release.kind() != kind) return;
+        Files.createDirectories(preferenceDirectory);
+        Files.write(mutedNotice(), release.version().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private Path mutedNotice() {
+        return preferenceDirectory.resolve("update-muted-" + kind.name().toLowerCase(Locale.ROOT) + ".txt");
+    }
+
+    public void reopen() {
+        lastNotice = null;
+        if (screen.release() != null) announceAutomatically = true;
+        check(true);
     }
 
     public void check(boolean automatic) {
@@ -123,13 +142,25 @@ public final class UpdateSession implements AutoCloseable {
         }
     }
 
-    private void download() {
+    public void download() { download(null); }
+
+    public void downloadAndInstall(Installer installer) {
+        if (closed) return;
+        if (screen.phase() == Phase.READY) install(installer);
+        else download(installer);
+    }
+
+    private void download(Installer installer) {
+        if (closed || screen.phase() != Phase.AVAILABLE) return;
         var release = screen.release();
         show(Phase.DOWNLOADING, release, 0, "");
         worker.execute(() -> {
             try {
                 ReleaseUpdates.download(directory, release, bytes -> post(() -> show(Phase.DOWNLOADING, release, bytes, "")));
-                post(() -> show(Phase.READY, release, release.bytes(), ""));
+                post(() -> {
+                    show(Phase.READY, release, release.bytes(), "");
+                    if (installer != null && !closed && screen.phase() == Phase.READY) install(installer);
+                });
             } catch (IOException | RuntimeException failure) {
                 post(() -> show(Phase.AVAILABLE, release, 0, "下载未完成或校验未通过，请重新下载。"));
             }

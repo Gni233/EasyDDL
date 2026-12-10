@@ -30,10 +30,11 @@ public final class ReleaseUpdates {
     private static final Pattern DIGEST = Pattern.compile("sha256:[a-f0-9]{64}");
     private static final int METADATA_LIMIT = 1_000_000;
     private static final long MAX_PACKAGE = 150L * 1024 * 1024;
-    private static final long CHECK_INTERVAL = Duration.ofHours(24).toMillis();
+    private static final long CHECK_INTERVAL = Duration.ofMinutes(5).toMillis();
 
     public enum Kind {
         WINDOWS_PORTABLE("easyddl-win-x64-", ".zip"),
+        WINDOWS_SETUP("easyddl-win-setup-x64-", ".exe"),
         WINDOWS_NOTIFICATIONS("easyddl-win-notifications-x64-", ".msix"),
         ANDROID("easyddl-android-", ".apk");
 

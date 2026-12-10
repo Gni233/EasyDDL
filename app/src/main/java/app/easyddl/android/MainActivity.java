@@ -582,6 +582,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (Intent.ACTION_MAIN.equals(intent.getAction())) updates.reopen();
         if (DeadlineWidget.OPEN.equals(intent.getAction()) || intent.hasExtra(Reminders.OPEN_ENTRY)) {
             confirmAssignmentLeave(() -> acceptIntent(intent));
         } else acceptIntent(intent);
@@ -678,7 +679,7 @@ public final class MainActivity extends Activity {
         if (resumed && !onboardingActive && !settingsOpen && hasWindowFocus() && !isFinishing()
                 && !isDestroyed() && widgetRecommendation == null && assignmentPane == null
                 && (summaryAnswer == null || !summaryAnswer.input.hasFocus())) {
-            updates.showNotice(ui, this::openUpdateSettings);
+            updates.showNotice(ui);
         }
     }
 
@@ -711,6 +712,7 @@ public final class MainActivity extends Activity {
         IntakeCheckAll.clearObserver();
         if (summaryAnswer != null) summaryAnswer.persist(List.of());
         resumed = false;
+        updates.pause();
         main.removeCallbacks(deadlineClock);
         if (assignmentPane != null) assignmentPane.foreground(false);
         super.onPause();
@@ -1261,13 +1263,6 @@ public final class MainActivity extends Activity {
     private void openSyncSettings() {
         openSettingsPage();
         var card = root.findViewWithTag(SyncSettings.CARD_TAG);
-        if (card != null) card.post(() -> card.requestRectangleOnScreen(
-                new android.graphics.Rect(0, 0, card.getWidth(), card.getHeight()), true));
-    }
-
-    private void openUpdateSettings() {
-        openSettingsPage();
-        var card = root.findViewWithTag(AndroidUpdates.CARD_TAG);
         if (card != null) card.post(() -> card.requestRectangleOnScreen(
                 new android.graphics.Rect(0, 0, card.getWidth(), card.getHeight()), true));
     }

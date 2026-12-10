@@ -25,6 +25,12 @@ final class PortableUpdates {
 
     static boolean packaged() { return WindowsLoginLaunch.packaged(launcher()); }
 
+    static boolean installedBySetup(Path launcher) {
+        return launcher != null && EXE.equalsIgnoreCase(launcher.getFileName().toString())
+                && Files.isRegularFile(launcher.resolveSibling("unins000.exe"), LinkOption.NOFOLLOW_LINKS)
+                && Files.isRegularFile(launcher.resolveSibling("unins000.dat"), LinkOption.NOFOLLOW_LINKS);
+    }
+
     static Path prepare(Path data, Path archive, ReleaseUpdates.Release release) throws IOException {
         Path versions = data.resolve("portable-versions");
         Files.createDirectories(versions);
@@ -76,7 +82,7 @@ final class PortableUpdates {
 
     static boolean forward(Path data, String version, boolean background) {
         Path from = launcher();
-        if (from == null || !EXE.equalsIgnoreCase(from.getFileName().toString()) || packaged()) return false;
+        if (from == null || !EXE.equalsIgnoreCase(from.getFileName().toString()) || packaged() || installedBySetup(from)) return false;
         Path pointer = data.resolve(POINTER);
         try {
             if (!Files.isRegularFile(pointer, LinkOption.NOFOLLOW_LINKS) || Files.size(pointer) > 32) return false;

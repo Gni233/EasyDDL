@@ -371,8 +371,7 @@ public final class Workbench {
         this.inbox = inbox;
         this.appearance = appearance;
         this.updates = new WindowsUpdates(inbox.directory(), frame, this::exitForUpdate,
-                () -> !workspace.showingOnboarding() && (settingsWindow == null || !settingsWindow.isShowing()),
-                () -> openSettings(SettingsView.Group.GENERAL));
+                () -> !workspace.showingOnboarding() && (settingsWindow == null || !settingsWindow.isShowing()));
         this.onboarding = new OnboardingState(inbox.directory());
         this.loginLaunch = WindowsLoginLaunch.current();
         this.firstRun = onboarding.shouldShow(Files.exists(inbox.directory().resolve("inbox.properties")));
