@@ -47,7 +47,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.171'
+$version = '0.5.172'
 if ($InnoSetupCompiler) {
     $InnoSetupCompiler = (Get-Item -LiteralPath $InnoSetupCompiler).FullName
 }
