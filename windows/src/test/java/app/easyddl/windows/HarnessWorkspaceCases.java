@@ -61,10 +61,13 @@ public final class HarnessWorkspaceCases {
             var coverage = tools.stream().filter(tool -> tool.name().equals("intake_coverage")).findFirst().orElseThrow();
             require(coverage.run(new JSONObject()).observation().getJSONArray("sources").length() == 3,
                     "coverage includes UCAS, WeChat and QQ");
-            var rules = tools.stream().filter(tool -> tool.name().equals("propose_rule_plan")).findFirst().orElseThrow();
+            var ruleWorkspace = new HarnessWorkspace(inbox, zone, "所有作业提前两小时提醒");
+            var rules = ruleWorkspace.tools().stream().filter(tool -> tool.name().equals("propose_rule_plan")).findFirst().orElseThrow();
             var beforeRules = inbox.ruleSnapshot();
             require(rules.run(new JSONObject()).proposal() != null && inbox.ruleSnapshot().equals(beforeRules),
                     "a broad rule proposal hands off to a preview without changing the saved rules");
+            readOnlyInstructionsProduceNoProposals(inbox, zone, saved.id());
+            statedInstructionsStillPropose(inbox, zone, saved.id());
             require(tools.stream().noneMatch(tool -> tool.name().equals("request_reasoning_effort"))
                     && !AgentEffort.depthRequested("不要深入排查"),
                     "ordinary or explicitly declined requests do not offer an effort change");
@@ -80,6 +83,90 @@ public final class HarnessWorkspaceCases {
                 for (var path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
         }
+    }
+
+    private static void readOnlyInstructionsProduceNoProposals(DesktopInbox inbox, ZoneId zone, long id) {
+        var tools = new HarnessWorkspace(inbox, zone, "这周有什么作业？").tools();
+        denied(tools, "propose_deadline", new JSONObject().put("id", id).put("date", "2026-12-20"));
+        denied(tools, "propose_status", new JSONObject().put("id", id).put("done", true));
+        denied(tools, "propose_reminder", new JSONObject().put("id", id).put("minutes", 60));
+        denied(tools, "propose_rule_plan", new JSONObject());
+        denied(tools, "compose_interface", new JSONObject().put("text", 110));
+    }
+
+    private static void statedInstructionsStillPropose(DesktopInbox inbox, ZoneId zone, long id) throws Exception {
+        require(tool(new HarnessWorkspace(inbox, zone, "帮我把它的截止时间改到12月20日"), "propose_deadline")
+                        .run(new JSONObject().put("id", id).put("date", "2026-12-20")).proposal() != null,
+                "an explicit deadline request still proposes");
+        require(tool(new HarnessWorkspace(inbox, zone, "把这条标记为已处理"), "propose_status")
+                        .run(new JSONObject().put("id", id).put("done", true)).proposal() != null,
+                "an explicit status request still proposes");
+        require(tool(new HarnessWorkspace(inbox, zone, "所有作业提前两小时提醒"), "propose_rule_plan")
+                        .run(new JSONObject()).proposal() != null,
+                "an explicit rule request still proposes");
+        require(tool(new HarnessWorkspace(inbox, zone, "把界面字号调大一些"), "compose_interface")
+                        .run(new JSONObject().put("text", 110)).proposal() != null,
+                "an explicit appearance request still proposes");
+        appearanceGuardrails(inbox, zone);
+
+        long received = LocalDateTime.of(2026, 12, 4, 10, 0).atZone(zone).toInstant().toEpochMilli();
+        var route = inbox.rule().chatRoutes(Intake.Source.WECHAT).getFirst();
+        var clock = inbox.capture(new DesktopInbox.Input(DesktopInbox.Channel.WECHAT, "实验课程",
+                "实验四作业\n请于12月16日 20:00前提交。", received, Intake.Kind.HOMEWORK, false, "fixture-clock").withChatRoute(route));
+        require(tool(new HarnessWorkspace(inbox, zone, "给这条提前两小时提醒"), "propose_reminder")
+                        .run(new JSONObject().put("id", clock.id()).put("minutes", 120)).proposal() != null,
+                "an explicit reminder request still proposes");
+    }
+
+    private static void appearanceGuardrails(DesktopInbox inbox, ZoneId zone) throws Exception {
+        var restyle = tool(new HarnessWorkspace(inbox, zone, "把界面调得更紧凑一些"), "compose_interface");
+        require(restyle.run(new JSONObject().put("spacing", 90).put("corners", 80)).proposal() != null,
+                "density changes still propose a preview");
+        deniedTool(restyle, new JSONObject().put("text", 90), "100%");
+        deniedTool(restyle, new JSONObject().put("sources", "hidden"), "来源");
+        deniedTool(restyle, new JSONObject().put("primaryAction", "删除"), "主操作");
+        deniedTool(restyle, new JSONObject().put("statusLabel", "已完成"), "状态文案");
+        deniedTool(restyle, new JSONObject().put("nearestPriority", false), "最近截止");
+        deniedTool(restyle, new JSONObject().put("urgentText", "#00FF00"), "语义色");
+        deniedTool(restyle, new JSONObject().put("touchTarget", 40), "48dp");
+        deniedTool(restyle, new JSONObject().put("timeline", "hidden"), "隐藏时间轴");
+
+        var hide = tool(new HarnessWorkspace(inbox, zone, "把时间轴隐藏起来"), "compose_interface");
+        require(hide.run(new JSONObject().put("timeline", "hidden")).proposal() != null,
+                "hiding the timeline still proposes when the user explicitly asks");
+
+        var recolor = tool(new HarnessWorkspace(inbox, zone, "把界面配色换成清爽的蓝色"), "compose_interface");
+        var colored = recolor.run(new JSONObject().put("colors",
+                new JSONObject().put("paper", "#F7F7F7").put("primary", "#1E4FD3").put("secondary", "#DCE6FF")))
+                .proposal().edit();
+        require(colored instanceof app.easyddl.core.InterfaceStyle.Change change
+                        && !change.notes().isEmpty(),
+                "an Agent colour proposal explains the automatic contrast correction");
+    }
+
+    private static void deniedTool(app.easyddl.core.harness.Tool tool, JSONObject arguments, String expected) {
+        try {
+            tool.run(arguments);
+            throw new AssertionError("must refuse " + arguments);
+        } catch (IllegalArgumentException refusal) {
+            require(refusal.getMessage() != null && refusal.getMessage().contains(expected),
+                    "refusal should explain " + expected + ", got " + refusal.getMessage());
+        } catch (Exception unexpected) {
+            throw new AssertionError("unexpected failure for " + arguments, unexpected);
+        }
+    }
+
+    private static app.easyddl.core.harness.Tool tool(HarnessWorkspace workspace, String name) {
+        return workspace.tools().stream().filter(value -> value.name().equals(name)).findFirst().orElseThrow();
+    }
+
+    private static void denied(java.util.List<app.easyddl.core.harness.Tool> tools, String name, JSONObject arguments) {
+        var tool = tools.stream().filter(value -> value.name().equals(name)).findFirst().orElseThrow();
+        try {
+            tool.run(arguments);
+            throw new AssertionError(name + " must not propose without the user's own request");
+        } catch (IllegalArgumentException expected) { }
+        catch (Exception unexpected) { throw new AssertionError(name + " failed unexpectedly", unexpected); }
     }
 
     private static void require(boolean condition, String message) {

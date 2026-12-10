@@ -4,7 +4,10 @@
     <color name="easyddl_surface">#1C1C1C</color>
     <color name="easyddl_edge">#3D3D3D</color>
     <color name="easyddl_ink">#F2F2F2</color>
-    <color name="easyddl_muted">#B3B3B3</color>
+    <color name="easyddl_body">#CCCCCC</color>
+    <color name="easyddl_muted">#A3A3A3</color>
+    <color name="easyddl_future_text">#F2C75C</color>
+    <color name="easyddl_past_text">#A3A3A3</color>
     <color name="easyddl_urgent_text">#FFAAA4</color>
     <color name="easyddl_focus">#AAC4FF</color>
 </resources>

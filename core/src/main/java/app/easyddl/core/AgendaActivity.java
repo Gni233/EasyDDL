@@ -57,7 +57,7 @@ public record AgendaActivity(Type type, ItemRules.Source source, long at, Moment
         public String display(ZoneId zone) {
             if (pending()) return GeneralItems.Status.DEADLINE_PENDING.label;
             if (time != null) return DeadlineEdit.display(HomeworkDates.fromTime(time, false, zone), zone);
-            return day + (allDay ? " 全天" : "（时刻待确认）");
+            return day + (allDay ? " 全天" : "（" + Timeline.TIME_PENDING + "）");
         }
 
         private boolean pending() { return time == null && day == null; }

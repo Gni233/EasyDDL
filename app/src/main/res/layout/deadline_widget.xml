@@ -62,7 +62,7 @@
             android:layout_height="wrap_content"
             android:maxLines="1"
             android:textColor="@color/deadline_widget_ink"
-            android:textSize="21sp"
+            android:textSize="22sp"
             android:textStyle="bold" />
 
         <TextView
@@ -71,8 +71,8 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="@color/deadline_widget_muted"
-            android:textSize="12sp" />
+            android:textColor="@color/deadline_widget_body"
+            android:textSize="13sp" />
     </LinearLayout>
 
     <TextView

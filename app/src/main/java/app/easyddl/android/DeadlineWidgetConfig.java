@@ -33,7 +33,8 @@ public final class DeadlineWidgetConfig extends Activity {
         }
 
         boolean featured(int heightDp) {
-            return this == COUNTDOWN && (heightDp == 0 || heightDp >= 78);
+            // Leave room for the 24dp heading and two lines of featured copy without clipping.
+            return this == COUNTDOWN && (heightDp == 0 || heightDp >= 86);
         }
 
     }

@@ -18,6 +18,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import org.json.JSONObject;
@@ -55,6 +56,8 @@ final class CourseAssignmentPane {
     private final LinearLayout feedback;
     private final TextView message;
     private final LinearLayout feedbackActions;
+    private final Button retry;
+    private Runnable retryAction;
     private WebView page;
     private CourseDiscovery entryDiscovery;
     private CourseDiscovery submissionDiscovery;
@@ -111,9 +114,15 @@ final class CourseAssignmentPane {
         inline = new CourseInlineDraftEditor(host, drafts, itemId, address, main, text -> show(text, false));
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(feedback, message, 0);
-        feedbackActions = ui.row();
-        feedbackActions.addView(ui.button("重新打开", false, () -> confirmLeave(this::open)));
-        ui.marginButton(feedbackActions, ui.button("登录课程平台", false, () -> confirmLeave(this::login)));
+        retry = ui.button("重试", false, view -> {
+            var action = retryAction;
+            if (action != null) action.run();
+        });
+        retry.setVisibility(View.GONE);
+        feedbackActions = ui.actionRow(
+                ui.button("重新打开", false, () -> confirmLeave(this::open)),
+                retry,
+                ui.button("登录课程平台", false, () -> confirmLeave(this::login)));
         ui.add(feedback, feedbackActions, 2);
         ui.add(surface, feedback, 0);
         open();
@@ -533,6 +542,7 @@ final class CourseAssignmentPane {
 
     private void transferSummary(WebView view, String url, int generation, SummaryTransfer transfer, int attempt) {
         if (!current(view, url, generation) || summaryTransfer != transfer) return;
+        retryAction = null;
         if (!transfer.files().isEmpty() && summaryFiles == null && draft.installedIn(view, url)) {
             summaryFiles = new CourseDraftAttachments.Transfer(host.getContentResolver(), url, transfer.files());
             inline.remember(summaryFiles);
@@ -560,9 +570,22 @@ final class CourseAssignmentPane {
                 });
                 else show("请在平台作答区确认所选操作，草稿仍保留。", false);
             }
-            else if ("\"attachments\"".equals(raw)) show("附件暂时打不开，原稿仍在事项信息里。", false);
-            else show("草稿还在事项信息里。请核对课程平台的答题区。", false);
+            else if ("\"attachments\"".equals(raw)) offerTransferRetry(view, url, generation, transfer,
+                    "附件暂时打不开。草稿仍在事项信息里，可重试。");
+            else offerTransferRetry(view, url, generation, transfer,
+                    "草稿仍在事项信息里。请核对课程平台答题区，或重试。");
         });
+    }
+
+    /** Failure stays in place: the same transfer can be retried without retyping or reattaching. */
+    private void offerTransferRetry(WebView view, String url, int generation, SummaryTransfer transfer, String text) {
+        retryAction = () -> {
+            if (!current(view, url, generation) || closed) return;
+            summaryTransfer = transfer;
+            retryAction = null;
+            transferSummary(view, url, generation, transfer, 0);
+        };
+        show(text, true);
     }
 
     private void rememberSummary(SummaryTransfer transfer) {
@@ -613,11 +636,13 @@ final class CourseAssignmentPane {
     private void show(String text, boolean failed) {
         message.setText(text);
         feedbackActions.setVisibility(failed ? View.VISIBLE : View.GONE);
+        retry.setVisibility(failed && retryAction != null ? View.VISIBLE : View.GONE);
         feedback.setVisibility(View.VISIBLE);
     }
 
     private void fail(WebView view, String url, String summary) {
         if (!owns(view) || url == null || !url.equals(view.getUrl()) && !url.equals(loadingAddress)) return;
+        retryAction = null;
         resetSubmissionReview();
         failed = url;
         portal = null;

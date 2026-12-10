@@ -72,8 +72,8 @@ public record DeadlineEdit(LocalDate day, Long time) {
     public HomeworkDates.Date date() { return day == null ? null : new HomeworkDates.Date(day, time, false); }
 
     public static String display(HomeworkDates.Date date, ZoneId zone) {
-        if (date == null) return "截止时间待确认";
-        if (date.time() == null) return date.day() + " · 时刻待确认";
+        if (date == null) return Timeline.WAITING_FOR_DATE;
+        if (date.time() == null) return date.day() + " · " + Timeline.TIME_PENDING;
         var local = Instant.ofEpochMilli(date.time()).atZone(zone);
         var format = DateTimeFormatter.ofPattern(local.getSecond() == 0 ? "uuuu-MM-dd HH:mm" : "uuuu-MM-dd HH:mm:ss");
         return (date.approximate() ? "约 " : "") + local.format(format);

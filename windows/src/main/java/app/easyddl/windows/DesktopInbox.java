@@ -1,5 +1,6 @@
 package app.easyddl.windows;
 
+import app.easyddl.core.ActionGuard;
 import app.easyddl.core.AgendaActivity;
 import app.easyddl.core.ChatSignupChange;
 import app.easyddl.core.AgendaUpdate;
@@ -74,6 +75,7 @@ import app.easyddl.core.SyncState;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.MalformedInputException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -98,6 +100,7 @@ import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 final class DesktopInbox {
     static final long HOUR = 3_600_000L;
@@ -209,6 +212,12 @@ final class DesktopInbox {
     private HomeworkPatterns.Rules homeworkPatterns = HomeworkPatterns.Rules.empty();
     private volatile List<Item> items = List.of();
     private SourceIntakeHistory sourceIntakeHistory = SourceIntakeHistory.empty();
+
+    /** A recovery performed while loading a damaged inbox file. The original file is always copied aside first. */
+    record Recovery(Path backup, int skipped, boolean settingsReset, boolean unreadable) {}
+    private Recovery recovery;
+
+    Recovery recovery() { return recovery; }
 
     SourceIntakeHistory.Input sourceIntakeHistory() { return sourceIntakeHistory.snapshot(); }
 
@@ -383,7 +392,7 @@ final class DesktopInbox {
                         ? LocalSync.assignmentId(workspace, CourseLinks.assignmentKey(item.link)) : null;
                 Long target = canonical == null ? null : locations.get(canonical);
                 var destination = canonical == null ? null : active.get(canonical);
-                boolean attach = destination != null && destination.summary().kind() == Kind.HOMEWORK && !canonical.equals(link.getKey())
+                boolean attach = LocalSync.replacesDeletedHomework(link.getKey(), canonical, destination)
                         && !LocalSync.isRestoredIdentity(item.identity) && item.evidence.stream().anyMatch(source -> !source.approximate)
                         && (target == null || LocalSync.isRestoredIdentity(working.get(target).identity));
                 if (!attach) working.remove(link.getValue());
@@ -2551,12 +2560,9 @@ final class DesktopInbox {
     }
 
     boolean applyStatus(List<AgendaStatus.Target> targets, AgendaStatus edit) throws IOException {
-        if (targets.isEmpty()) return false;
+        if (!ActionGuard.stillCurrent(targets, edit::applies, target -> statusTarget(target.ref()))) return false;
         var ids = new java.util.HashSet<Long>();
-        for (var target : targets) {
-            if (!edit.applies(target) || !target.equals(statusTarget(target.ref()))) return false;
-            ids.add(target.ref().id());
-        }
+        for (var target : targets) ids.add(target.ref().id());
         setManualStatus(ids, edit.done());
         return true;
     }
@@ -2564,12 +2570,9 @@ final class DesktopInbox {
     boolean applyReminder(List<AgendaReminder.Target> targets, AgendaReminder edit) throws IOException {
         long now = System.currentTimeMillis();
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        if (!ActionGuard.stillCurrent(targets, edit::applies, target -> reminderTarget(target.ref(), now, roster))) return false;
         var ids = new java.util.HashSet<Long>();
-        for (var target : targets) {
-            if (!edit.applies(target) || !target.equals(reminderTarget(target.ref(), now, roster))) return false;
-            ids.add(target.ref().id());
-        }
-        if (ids.isEmpty()) return false;
+        for (var target : targets) ids.add(target.ref().id());
         var updated = items.stream().map(item -> ids.contains(item.id) ? new Item(item.id, item.kind, item.title, item.identity,
                 item.due, item.link, item.updated, item.done, item.attention, item.sample, item.amended, item.remindedFor,
                 item.evidence, item.workDetail, item.completedAt, item.submitted, item.general, edit.minutes(), item.localDeadline) : item).toList();
@@ -2577,12 +2580,13 @@ final class DesktopInbox {
         return true;
     }
 
-    List<Item> dueReminders(long now) throws IOException {
+    record DueReminder(Item item, long deadline, long at, boolean repeated) {}
+
+    List<DueReminder> dueReminders(long now) throws IOException {
         boolean scoped = itemRules.hasReminderRules();
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
         var progress = ReminderProgress.read(directory(), now);
-        var single = new java.util.LinkedHashMap<Long, Item>();
-        var multiple = new ArrayList<Item>();
+        var due = new ArrayList<DueReminder>();
         for (var item : items) {
             if (item.done || item.sample || item.attention && item.correctedDeadline() == null || item.general.allDay() != null || !visible(item)
                     || item.general.status().sourceClosed()
@@ -2592,30 +2596,44 @@ final class DesktopInbox {
             var leads = reminderLeads(item, roster, deadline);
             Long at = ReminderSchedule.pending(deadline, leads, progress.through(item.id, deadline), now);
             if (at == null || now < at) continue;
-            var reminder = withReminder(item, deadline);
-            if (leads.size() > 1) {
-                progress.record(item.id, deadline, at);
-                multiple.add(reminder);
-            } else single.put(item.id, reminder);
+            due.add(new DueReminder(item, deadline, at, leads.size() > 1));
         }
-        if (!single.isEmpty()) {
-            List<Item> checked = items.stream().map(item -> single.getOrDefault(item.id, item)).toList();
-            commit(checked, rule, feeds, nextId);
-        }
-        if (!multiple.isEmpty()) {
-            try { progress.save(now); }
-            catch (IOException unavailable) {
-                if (single.isEmpty()) throw unavailable;
-                return List.copyOf(single.values());
+        return due;
+    }
+
+    void deliverReminders(long now, java.util.function.Predicate<DueReminder> offer) throws IOException {
+        var delivered = dueReminders(now).stream().filter(offer).toList();
+        if (delivered.isEmpty()) return;
+        var single = new java.util.HashMap<Long, Long>();
+        ReminderProgress progress = null;
+        for (var reminder : delivered) {
+            if (reminder.repeated()) {
+                if (progress == null) progress = ReminderProgress.read(directory(), now);
+                progress.record(reminder.item().id(), reminder.deadline(), reminder.at());
+            } else {
+                single.put(reminder.item().id(), reminder.deadline());
             }
         }
-        multiple.addAll(single.values());
-        return multiple;
+        if (progress != null) progress.save(now);
+        if (!single.isEmpty()) {
+            var checked = items.stream().map(item -> {
+                Long deadline = single.get(item.id());
+                return deadline == null ? item : withReminder(item, deadline);
+            }).toList();
+            commit(checked, rule, feeds, nextId);
+        }
     }
 
     List<Long> reminderTimes(Item item, CourseRoster roster) {
         Long deadline = exactDeadline(item, roster);
         return ReminderSchedule.times(deadline, reminderLeads(item, roster, deadline));
+    }
+
+    /** Whether the item has an active reminder plan, even if every planned moment has already passed. */
+    boolean hasReminderPlan(Item item, CourseRoster roster) {
+        if (Integer.valueOf(0).equals(item.reminderOverride()) || item.general.allDay() != null) return false;
+        Long deadline = exactDeadline(item, roster);
+        return deadline != null && !reminderLeads(item, roster, deadline).isEmpty();
     }
 
     private List<Integer> reminderLeads(Item item, CourseRoster roster, Long deadline) {
@@ -2668,84 +2686,87 @@ final class DesktopInbox {
         Properties values = new Properties();
         try (var reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
             values.load(reader);
+        } catch (IllegalArgumentException | MalformedInputException malformed) {
+            recoverUnreadable();
+            return;
         }
-        try {
-            if (!"1".equals(values.getProperty("format"))) throw new IllegalArgumentException("unsupported format");
-            sourceIntakeHistory = SourceIntakeHistory.read(values);
-            if (values.containsKey("application.bindings")) applicationSettings = new AppSettings(values.getProperty("application.bindings"),
-                    values.getProperty("application.names", ""));
-            syncJournal = values.getProperty("sync.journal", "");
-            syncWorkspace = LocalSync.savedWorkspace(syncJournal);
-            if (syncWorkspace != null) {
-                try { indexSyncReferences(LocalSync.open(syncJournal, syncWorkspace)); }
-                catch (Exception invalid) { /* Keep the local inbox available when the optional sync journal cannot be read. */ }
-            }
-            if (values.containsKey("rule.itemRules")) itemRules = ItemRules.stored(values.getProperty("rule.itemRules"));
-            instructionMemory = InstructionMemory.stored(values.getProperty("rule.memory", ""));
-            recentAgenda = AgendaQuery.stored(values.getProperty("agenda.query", ""));
-            if (recentAgenda != null) agendaSelection = AgendaSelection.stored(values.getProperty("agenda.results", ""));
-            recentlyOpened = AgendaSelection.Opened.stored(values.getProperty("agenda.opened", ""));
-            discussion = AgendaItemQuery.Discussion.stored(values.getProperty("agenda.discussed", ""));
-            rule = new Rule(enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
-                    integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
-                    ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
-                    ModelRules.decodeWebScopes(values.getProperty("rule.webScopes", "")),
-                    new LinkedHashSet<>(FeedReader.addresses(values.getProperty("rule.verifiedWebsites", ""))),
-                    Boolean.parseBoolean(values.getProperty("rule.currentQqCourses", "false")),
-                    Intake.keywords(values.getProperty("rule.excludedKeywords", "")),
-                    Intake.keywords(values.getProperty("rule.topicKeywords", "")), ModelRules.decodeChatAdditions(values.getProperty("rule.chatAdditions", "")),
-                    ModelRules.decodeWebsiteNames(values.getProperty("rule.websiteNames", "")),
-                    IntakeConnections.decodeCourseProviders(values.getProperty("rule.courseProviders", "")),
-                    Boolean.parseBoolean(values.getProperty("rule.requireAllKeywords", "false")));
+        if (!"1".equals(values.getProperty("format"))) {
+            recoverUnreadable();
+            return;
+        }
+        boolean[] settingsReset = {false};
+        sourceIntakeHistory = recoverable(settingsReset, () -> SourceIntakeHistory.read(values), SourceIntakeHistory.empty());
+        if (values.containsKey("application.bindings")) applicationSettings = recoverable(settingsReset,
+                () -> new AppSettings(values.getProperty("application.bindings"), values.getProperty("application.names", "")),
+                applicationSettings);
+        syncJournal = values.getProperty("sync.journal", "");
+        syncWorkspace = recoverable(settingsReset, () -> LocalSync.savedWorkspace(syncJournal), null);
+        if (syncWorkspace != null) {
+            try { indexSyncReferences(LocalSync.open(syncJournal, syncWorkspace)); }
+            catch (Exception invalid) { /* Keep the local inbox available when the optional sync journal cannot be read. */ }
+        }
+        if (values.containsKey("rule.itemRules")) itemRules = recoverable(settingsReset,
+                () -> ItemRules.stored(values.getProperty("rule.itemRules")), ItemRules.empty());
+        instructionMemory = recoverable(settingsReset,
+                () -> InstructionMemory.stored(values.getProperty("rule.memory", "")), InstructionMemory.empty());
+        recentAgenda = recoverable(settingsReset, () -> AgendaQuery.stored(values.getProperty("agenda.query", "")), null);
+        if (recentAgenda != null) agendaSelection = recoverable(settingsReset,
+                () -> AgendaSelection.stored(values.getProperty("agenda.results", "")), null);
+        recentlyOpened = recoverable(settingsReset,
+                () -> AgendaSelection.Opened.stored(values.getProperty("agenda.opened", "")), null);
+        discussion = recoverable(settingsReset,
+                () -> AgendaItemQuery.Discussion.stored(values.getProperty("agenda.discussed", "")), null);
+        rule = recoverable(settingsReset, () -> new Rule(
+                enums(Source.class, values.getProperty("rule.sources")), enums(Kind.class, values.getProperty("rule.kinds")),
+                integer(values, "rule.hours"), yes(values, "rule.change"), Intake.keywords(values.getProperty("rule.keywords", "")),
+                ModelRules.decodeScopes(values.getProperty("rule.sourceScopes", "")), ModelRules.decodeGroups(values.getProperty("rule.chatGroups", "")),
+                ModelRules.decodeWebScopes(values.getProperty("rule.webScopes", "")),
+                new LinkedHashSet<>(FeedReader.addresses(values.getProperty("rule.verifiedWebsites", ""))),
+                Boolean.parseBoolean(values.getProperty("rule.currentQqCourses", "false")),
+                Intake.keywords(values.getProperty("rule.excludedKeywords", "")),
+                Intake.keywords(values.getProperty("rule.topicKeywords", "")), ModelRules.decodeChatAdditions(values.getProperty("rule.chatAdditions", "")),
+                ModelRules.decodeWebsiteNames(values.getProperty("rule.websiteNames", "")),
+                IntakeConnections.decodeCourseProviders(values.getProperty("rule.courseProviders", "")),
+                Boolean.parseBoolean(values.getProperty("rule.requireAllKeywords", "false"))), Rule.defaults());
+        feeds = recoverable(settingsReset, () -> {
             ArrayList<String> addresses = new ArrayList<>();
             for (int i = 0; i < integer(values, "feeds"); i++) addresses.add(values.getProperty("feed." + i));
-            feeds = List.copyOf(addresses);
-            pendingWebsites = PendingWebsites.decode(values.getProperty("pendingWebsites", ""));
-            rememberedPublicWebsites = PublicWebSync.decodeRemembered(values.getProperty("rememberedPublicWebsites", ""));
-            calendarAddressPending = Boolean.parseBoolean(values.getProperty("calendarAddressPending", "false"));
-            pendingWebAddresses = PendingWebAddress.decode(values.getProperty("pendingWebAddress", ""));
-            ArrayList<Item> saved = new ArrayList<>();
-            var savedActivity = new HashMap<Long, List<AgendaActivity>>();
-            var savedUpdates = new HashMap<Long, AgendaUpdate>();
-            for (int i = 0; i < integer(values, "items"); i++) {
-                String p = "i." + i + ".";
-                ArrayList<Evidence> sources = new ArrayList<>();
-                for (int j = 0; j < integer(values, p + "count"); j++) {
-                    String e = p + "e." + j + ".";
-                    Channel channel = Channel.valueOf(values.getProperty(e + "channel"));
-                    String origin = values.getProperty(e + "origin");
-                    String body = values.getProperty(e + "body");
-                    long time = number(values, e + "time");
-                    String key = values.getProperty(e + "key");
-                    boolean approximate = yes(values, e + "approximate") || channel == Channel.WECHAT && digest("live:"
-                            + ChatHistory.legacyEvidenceKey("wechat-history", origin, body, time)).equals(key);
-                    String provenance = values.getProperty(e + "provenance", "");
-                    if (provenance.isEmpty() && !approximate && ChatGroups.supports(channel.source)
-                            && savedChatIdentity(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, time, key)) {
-                        provenance = AgendaSource.groupKey(channel.source, origin);
-                    }
-                    sources.add(new Evidence(channel, origin, body, time, values.getProperty(e + "link"), key, approximate, provenance));
+            return List.copyOf(addresses);
+        }, List.of());
+        pendingWebsites = recoverable(settingsReset,
+                () -> PendingWebsites.decode(values.getProperty("pendingWebsites", "")), List.of());
+        rememberedPublicWebsites = recoverable(settingsReset,
+                () -> PublicWebSync.decodeRemembered(values.getProperty("rememberedPublicWebsites", "")), Set.of());
+        calendarAddressPending = Boolean.parseBoolean(values.getProperty("calendarAddressPending", "false"));
+        pendingWebAddresses = recoverable(settingsReset,
+                () -> PendingWebAddress.decode(values.getProperty("pendingWebAddress", "")), List.of());
+        ArrayList<Item> saved = new ArrayList<>();
+        var savedActivity = new HashMap<Long, List<AgendaActivity>>();
+        var savedUpdates = new HashMap<Long, AgendaUpdate>();
+        int skipped = 0;
+        int count = recoverable(settingsReset, () -> integer(values, "items"), 0);
+        for (int i = 0; i < count; i++) {
+            try {
+                var loaded = readItem(values, i);
+                saved.add(loaded.item());
+                if (!loaded.events().isEmpty()) savedActivity.put(loaded.item().id, loaded.events());
+                if (loaded.update() != null && !loaded.item().sample && !loaded.item().done) {
+                    savedUpdates.put(loaded.item().id, loaded.update());
                 }
-                saved.add(new Item(number(values, p + "id"), Kind.valueOf(values.getProperty(p + "kind")),
-                        values.getProperty(p + "title"), values.getProperty(p + "identity"), nullable(values, p + "due"),
-                        values.getProperty(p + "link"), number(values, p + "updated"), yes(values, p + "done"),
-                        yes(values, p + "attention"), yes(values, p + "sample"), yes(values, p + "amended"),
-                        nullable(values, p + "reminded"), List.copyOf(sources), readWorkDetail(values, p),
-                        nullable(values, p + "completedAt"), yes(values, p + "submitted"), GeneralItems.State.decode(values.getProperty(p + "general")),
-                        values.containsKey(p + "reminderOverride") ? integer(values, p + "reminderOverride") : null,
-                        DeadlineEdit.Saved.decode(values.getProperty(p + "localDeadline"))));
-                var events = AgendaActivity.stored(values.getProperty(p + "activity", ""));
-                if (!events.isEmpty()) savedActivity.put(saved.getLast().id, events);
-                var item = saved.getLast();
-                var update = AgendaUpdate.stored(item.id, values.getProperty(p + "update", ""));
-                if (update != null && !item.sample && !item.done) savedUpdates.put(item.id, update);
+            } catch (RuntimeException damaged) {
+                // A single damaged record must not hide the rest of the local agenda.
+                skipped++;
             }
-            items = List.copyOf(saved);
-            activity = Map.copyOf(savedActivity);
-            pendingUpdates = Map.copyOf(savedUpdates);
+        }
+        items = List.copyOf(saved);
+        activity = Map.copyOf(savedActivity);
+        pendingUpdates = Map.copyOf(savedUpdates);
+        try {
             var sequence = nullable(values, "updates.sequence");
-            updateSequence = Math.max(sequence == null ? 0 : sequence, savedUpdates.values().stream().mapToLong(AgendaUpdate::sequence).max().orElse(0));
-            nextId = number(values, "next");
+            updateSequence = Math.max(sequence == null ? 0 : sequence,
+                    savedUpdates.values().stream().mapToLong(AgendaUpdate::sequence).max().orElse(0));
+            nextId = Math.max(recoverable(settingsReset, () -> number(values, "next"), 0L),
+                    saved.stream().mapToLong(Item::id).max().orElse(0) + 1);
             var transfers = new HashMap<Long, Long>();
             for (var property : values.stringPropertyNames()) {
                 if (!property.startsWith("merged.")) continue;
@@ -2773,9 +2794,78 @@ final class DesktopInbox {
                 catch (NumberFormatException invalid) { /* An invalid optional decision can be dropped. */ }
             }
             keptApart = retainedSeparations(items, separate, Map.of());
-        } catch (RuntimeException invalid) {
-            throw new IOException("无法读取本机事项。原文件已保留。", invalid);
+        } catch (RuntimeException damaged) {
+            settingsReset[0] = true;
+            itemTransfers = Map.of();
+            originalTransfers = Map.of();
+            transferredSyncProofs = Map.of();
+            keptApart = Set.of();
         }
+        if (skipped > 0 || settingsReset[0]) {
+            recovery = new Recovery(backupDamagedFile(), skipped, settingsReset[0], false);
+        }
+    }
+
+    private record LoadedItem(Item item, List<AgendaActivity> events, AgendaUpdate update) {}
+
+    private LoadedItem readItem(Properties values, int index) {
+        String p = "i." + index + ".";
+        ArrayList<Evidence> sources = new ArrayList<>();
+        for (int j = 0; j < integer(values, p + "count"); j++) {
+            String e = p + "e." + j + ".";
+            Channel channel = Channel.valueOf(values.getProperty(e + "channel"));
+            String origin = values.getProperty(e + "origin");
+            String body = values.getProperty(e + "body");
+            long time = number(values, e + "time");
+            String key = values.getProperty(e + "key");
+            boolean approximate = yes(values, e + "approximate") || channel == Channel.WECHAT && digest("live:"
+                    + ChatHistory.legacyEvidenceKey("wechat-history", origin, body, time)).equals(key);
+            String provenance = values.getProperty(e + "provenance", "");
+            if (provenance.isEmpty() && !approximate && ChatGroups.supports(channel.source)
+                    && savedChatIdentity(channel == Channel.QQ ? "qq-history" : "wechat-copy", origin, body, time, key)) {
+                provenance = AgendaSource.groupKey(channel.source, origin);
+            }
+            sources.add(new Evidence(channel, origin, body, time, values.getProperty(e + "link"), key, approximate, provenance));
+        }
+        var item = new Item(number(values, p + "id"), Kind.valueOf(values.getProperty(p + "kind")),
+                values.getProperty(p + "title"), values.getProperty(p + "identity"), nullable(values, p + "due"),
+                values.getProperty(p + "link"), number(values, p + "updated"), yes(values, p + "done"),
+                yes(values, p + "attention"), yes(values, p + "sample"), yes(values, p + "amended"),
+                nullable(values, p + "reminded"), List.copyOf(sources), readWorkDetail(values, p),
+                nullable(values, p + "completedAt"), yes(values, p + "submitted"), GeneralItems.State.decode(values.getProperty(p + "general")),
+                values.containsKey(p + "reminderOverride") ? integer(values, p + "reminderOverride") : null,
+                DeadlineEdit.Saved.decode(values.getProperty(p + "localDeadline")));
+        var events = AgendaActivity.stored(values.getProperty(p + "activity", ""));
+        var update = AgendaUpdate.stored(item.id, values.getProperty(p + "update", ""));
+        return new LoadedItem(item, events, update);
+    }
+
+    private static <T> T recoverable(boolean[] reset, Supplier<T> reader, T fallback) {
+        try {
+            return reader.get();
+        } catch (RuntimeException damaged) {
+            reset[0] = true;
+            return fallback;
+        }
+    }
+
+    /** The file itself cannot be parsed at all. Preserve it and start from an empty agenda. */
+    private void recoverUnreadable() throws IOException {
+        recovery = new Recovery(backupDamagedFile(), -1, true, true);
+    }
+
+    private Path backupDamagedFile() throws IOException {
+        String stamp = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone)
+                .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+        String base = path.getFileName() + ".corrupt-" + stamp;
+        Path target = path.toAbsolutePath().resolveSibling(base);
+        for (int suffix = 2; Files.exists(target); suffix++) target = path.toAbsolutePath().resolveSibling(base + "-" + suffix);
+        try {
+            Files.copy(path, target, StandardCopyOption.COPY_ATTRIBUTES);
+        } catch (UnsupportedOperationException | IOException attributesUnavailable) {
+            Files.copy(path, target);
+        }
+        return target;
     }
 
     private void commit(List<Item> updated, Rule newRule, List<String> newFeeds, long newNextId) throws IOException {

@@ -3,6 +3,7 @@ package app.easyddl.android;
 import app.easyddl.core.ItemActions;
 import app.easyddl.core.Intake;
 
+import android.Manifest;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -11,6 +12,9 @@ import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.provider.Settings;
 import android.util.Log;
 
 import java.io.IOException;
@@ -161,8 +165,36 @@ public final class Reminders extends BroadcastReceiver {
         context.getSystemService(NotificationManager.class).cancel("due:" + id, 1);
     }
 
+    enum NotificationState { ALLOWED, PERMISSION_DENIED, APP_DISABLED, CHANNEL_DISABLED }
+
+    static NotificationState notificationState(Context context) {
+        if (Build.VERSION.SDK_INT >= 33
+                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return NotificationState.PERMISSION_DENIED;
+        }
+        NotificationManager notifications = context.getSystemService(NotificationManager.class);
+        if (!notifications.areNotificationsEnabled()) return NotificationState.APP_DISABLED;
+        if (Build.VERSION.SDK_INT >= 26) {
+            var channel = notifications.getNotificationChannel(CHANNEL);
+            if (channel != null && channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                return NotificationState.CHANNEL_DISABLED;
+            }
+        }
+        return NotificationState.ALLOWED;
+    }
+
     static boolean enabled(Context context) {
-        return context.getSystemService(NotificationManager.class).areNotificationsEnabled();
+        return notificationState(context) == NotificationState.ALLOWED;
+    }
+
+    static Intent notificationSettings(Context context) {
+        if (Build.VERSION.SDK_INT >= 26 && notificationState(context) == NotificationState.CHANNEL_DISABLED) {
+            return new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName())
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL);
+        }
+        return new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
     }
 
     static String date(long timestamp) {

@@ -507,7 +507,8 @@ public final class Intake {
 
         public String courseSourceLabel() {
         if (!courseHomework()) return "课程作业";
-        var providers = courseProviders.isEmpty() ? CourseLinks.ACTIVE_PROVIDERS : courseProviders.stream().sorted().toList();
+        var providers = courseProviders.isEmpty() ? CourseLinks.ACTIVE_PROVIDERS
+                : courseProviders.stream().sorted().collect(Collectors.toList());
         return providers.stream().map(provider -> provider.label + (provider.active() ? "" : "（已暂停）"))
                 .collect(Collectors.joining("、"));
     }

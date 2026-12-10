@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -131,6 +132,9 @@ public final class DeadlineWidget extends AppWidgetProvider {
 
     static RemoteViews render(Context context, int widgetId, DeadlineWidgetConfig.Preset preset, int heightDp,
                               List<WidgetAgenda.Row> rows, long now, ZoneId zone) {
+        // A 60dp host leaves less than the 24dp heading plus one normal row. Use a dedicated
+        // one-row layout there instead of shrinking or clipping the normal heading layout.
+        if (heightDp > 0 && heightDp < 78) return renderCompact(context, widgetId, rows);
         var view = new RemoteViews(context.getPackageName(), R.layout.deadline_widget);
         var openAgenda = openItem(context, null);
         view.setOnClickPendingIntent(R.id.deadline_widget_heading, openAgenda);
@@ -140,15 +144,23 @@ public final class DeadlineWidget extends AppWidgetProvider {
         view.setTextViewText(R.id.deadline_widget_countdown, countdown);
         view.setViewVisibility(R.id.deadline_widget_countdown, featured || countdown.isEmpty() ? View.INVISIBLE : View.VISIBLE);
         view.setViewVisibility(R.id.deadline_widget_countdown_panel, featured ? View.VISIBLE : View.GONE);
-        if (featured) {
+        if (!rows.isEmpty()) {
             var first = rows.get(0);
-            view.setTextViewText(R.id.deadline_widget_featured_time, countdown.isEmpty() ? first.deadlineLabel() : countdown);
-            view.setTextViewText(R.id.deadline_widget_featured_title, first.title());
-            view.setOnClickPendingIntent(R.id.deadline_widget_countdown_panel, openItem(context, first.ref()));
+            int accent = context.getColor(first.urgent() ? R.color.deadline_widget_urgent : R.color.deadline_widget_future);
+            view.setTextColor(R.id.deadline_widget_countdown, accent);
+            if (featured) {
+                view.setTextViewText(R.id.deadline_widget_featured_time, countdown.isEmpty() ? first.deadlineLabel() : countdown);
+                view.setTextViewText(R.id.deadline_widget_featured_title, first.title());
+                view.setTextColor(R.id.deadline_widget_featured_time, accent);
+                view.setTextColor(R.id.deadline_widget_featured_title, context.getColor(R.color.deadline_widget_body));
+                view.setOnClickPendingIntent(R.id.deadline_widget_countdown_panel, openItem(context, first.ref()));
+            }
         }
         view.setOnClickPendingIntent(R.id.deadline_widget_empty, openAgenda);
         view.setViewVisibility(R.id.deadline_widget_empty, rows.isEmpty() ? View.VISIBLE : View.GONE);
-        boolean list = preset == DeadlineWidgetConfig.Preset.LIST && !rows.isEmpty();
+        // A short card drops to one full row instead of clipping a three-row list.
+        boolean roomForList = heightDp == 0 || heightDp >= 82;
+        boolean list = preset == DeadlineWidgetConfig.Preset.LIST && !rows.isEmpty() && roomForList;
         boolean single = !list && !featured && !rows.isEmpty();
         view.setViewVisibility(R.id.deadline_widget_list, list ? View.VISIBLE : View.GONE);
         view.setViewVisibility(R.id.deadline_widget_single, single ? View.VISIBLE : View.GONE);
@@ -159,17 +171,38 @@ public final class DeadlineWidget extends AppWidgetProvider {
         }
         if (single) {
             var row = rows.get(0);
-            bindRow(context, view, row);
+            bindRow(context, view, row, true);
             view.setOnClickPendingIntent(R.id.deadline_widget_single, openItem(context, row.ref()));
         }
         return view;
     }
 
-    static void bindRow(Context context, RemoteViews view, WidgetAgenda.Row row) {
+    private static RemoteViews renderCompact(Context context, int widgetId, List<WidgetAgenda.Row> rows) {
+        var view = new RemoteViews(context.getPackageName(), R.layout.deadline_widget_compact);
+        var openAgenda = openItem(context, null);
+        view.setOnClickPendingIntent(R.id.deadline_widget_empty, openAgenda);
+        view.setOnClickPendingIntent(R.id.deadline_widget_settings, DeadlineWidgetConfig.open(context, widgetId));
+        boolean single = !rows.isEmpty();
+        view.setViewVisibility(R.id.deadline_widget_single, single ? View.VISIBLE : View.GONE);
+        view.setViewVisibility(R.id.deadline_widget_empty, single ? View.GONE : View.VISIBLE);
+        if (single) {
+            var row = rows.get(0);
+            bindRow(context, view, row, true);
+            view.setOnClickPendingIntent(R.id.deadline_widget_single, openItem(context, row.ref()));
+        }
+        return view;
+    }
+
+    static void bindRow(Context context, RemoteViews view, WidgetAgenda.Row row, boolean leading) {
         view.setTextViewText(R.id.deadline_widget_item_title, row.title());
         view.setTextViewText(R.id.deadline_widget_item_time, row.deadlineLabel());
-        view.setTextColor(R.id.deadline_widget_item_time,
-                context.getColor(row.urgent() ? R.color.deadline_widget_urgent : R.color.deadline_widget_muted));
+        view.setTextColor(R.id.deadline_widget_item_title,
+                context.getColor(leading ? R.color.deadline_widget_ink : R.color.deadline_widget_body));
+        int time = row.urgent() ? R.color.deadline_widget_urgent
+                : leading ? R.color.deadline_widget_future : R.color.deadline_widget_muted;
+        view.setTextColor(R.id.deadline_widget_item_time, context.getColor(time));
+        view.setTextViewTextSize(R.id.deadline_widget_item_title, TypedValue.COMPLEX_UNIT_SP, leading ? 15 : 14);
+        view.setTextViewTextSize(R.id.deadline_widget_item_time, TypedValue.COMPLEX_UNIT_SP, leading ? 13 : 12);
         view.setContentDescription(R.id.deadline_widget_single,
                 context.getString(R.string.deadline_widget_row_description, row.title(), row.deadlineLabel()));
     }

@@ -9,16 +9,20 @@ import javax.swing.JLayeredPane;
 import javax.swing.JPanel;
 
 final class WorkbenchPages extends JLayeredPane {
-    static final int SCROLL_CLEARANCE = 77;
-    private static final int DOCK_OFFSET = 12;
+    static final int SCROLL_CLEARANCE = AgendaLayout.NAV_DOCK_CLEARANCE;
+    private static final int DOCK_OFFSET = AgendaLayout.NAV_DOCK_OFFSET;
 
     enum Page { AGENDA, INTAKE, SOURCES }
+
+    private static final String ONBOARDING = "ONBOARDING";
 
     private final EnumSet<Page> installed = EnumSet.noneOf(Page.class);
     private final CardLayout layout = new CardLayout();
     private final JPanel workspace = new JPanel(layout);
     private final FloatingNavigation navigation;
     private Page current;
+    private boolean onboarding;
+    private Spotlight spotlight;
 
     WorkbenchPages(FloatingNavigation navigation, JComponent agenda) {
         this.navigation = navigation;
@@ -43,14 +47,62 @@ final class WorkbenchPages extends JLayeredPane {
             default -> (getWidth() - width) / 2;
         };
         navigation.setBounds(left, getHeight() - height - bottom, width, height);
+        if (spotlight != null) spotlight.setBounds(0, 0, getWidth(), getHeight());
     }
 
-    boolean is(Page page) { return current == page; }
+    /** Overlays the first-use spotlight above every page and the floating navigation. */
+    void showSpotlight(Spotlight view) {
+        if (spotlight != view) {
+            if (spotlight != null) {
+                spotlight.dispose();
+                remove(spotlight);
+            }
+            spotlight = view;
+            add(spotlight, JLayeredPane.DRAG_LAYER);
+        }
+        view.setBounds(0, 0, getWidth(), getHeight());
+        view.start();
+        revalidate();
+        repaint();
+    }
+
+    void hideSpotlight() {
+        if (spotlight != null) spotlight.pause();
+    }
+
+    Spotlight spotlight() {
+        return spotlight;
+    }
+
+    boolean is(Page page) { return !onboarding && current == page; }
+
+    /** Shows the first-run card without adding it to the main navigation. */
+    void showOnboarding(JComponent content) {
+        if (!hasOnboarding()) {
+            var view = new JPanel(new BorderLayout());
+            view.setName(ONBOARDING);
+            view.setBackground(Theme.PAPER);
+            view.add(content);
+            workspace.add(view, ONBOARDING);
+        }
+        onboarding = true;
+        layout.show(workspace, ONBOARDING);
+        navigation.setVisible(false);
+    }
+
+    private boolean hasOnboarding() {
+        for (var component : workspace.getComponents()) {
+            if (component instanceof JPanel view && ONBOARDING.equals(view.getName())) return true;
+        }
+        return false;
+    }
 
     void show(Page page, JComponent content) {
-        if (page == current) return;
+        if (page == current && !onboarding) return;
         if (!installed.contains(page)) install(page, content);
         current = page;
+        onboarding = false;
+        navigation.setVisible(true);
         layout.show(workspace, page.name());
         navigation.select(switch (page) {
             case AGENDA -> FloatingNavigation.Destination.ITEMS;

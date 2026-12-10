@@ -50,9 +50,30 @@ final class Preferences {
         store = context.getSharedPreferences("subscriptions", Context.MODE_PRIVATE);
     }
 
-    boolean notificationIntroShown() { return store.getBoolean("notificationIntroShown", false); }
+    /** Reuses the existing one-time key so upgrades never replay the old notification explanation. */
+    boolean onboardingCompleted() { return store.getBoolean("notificationIntroShown", false); }
 
-    void markNotificationIntroShown() { store.edit().putBoolean("notificationIntroShown", true).apply(); }
+    boolean markOnboardingCompleted() {
+        return store.edit().putBoolean("notificationIntroShown", true).commit();
+    }
+
+    /** Safe resumable step for the four-point guide; written synchronously for process kills. */
+    String onboardingStep() {
+        return store.getString("onboardingStep", "");
+    }
+
+    boolean setOnboardingStep(String step) {
+        return store.edit().putString("onboardingStep", step == null ? "" : step).commit();
+    }
+
+    /** Keeps the unfinished guide resumable even after the first homework creates the inbox. */
+    boolean onboardingInProgress() {
+        return store.getBoolean("onboardingInProgress", false);
+    }
+
+    boolean setOnboardingInProgress(boolean inProgress) {
+        return store.edit().putBoolean("onboardingInProgress", inProgress).commit();
+    }
 
     Intake.Rule rule() {
         synchronized (WEB_SETTINGS) {
@@ -93,7 +114,10 @@ final class Preferences {
 
     boolean includesWeb() { return (store.getInt("sources", -1) & (1 << Intake.Source.IMPORT.ordinal())) != 0; }
 
-    <T> T withSyncSettings(java.util.concurrent.Callable<T> action) throws Exception {
+    @FunctionalInterface
+    interface SettingsAction<T, E extends Exception> { T call() throws E; }
+
+    <T, E extends Exception> T withSyncSettings(SettingsAction<T, E> action) throws E {
         synchronized (WEB_SETTINGS) { return action.call(); }
     }
 
@@ -492,6 +516,23 @@ final class Preferences {
 
     boolean recordNotificationBody(Intake.Source source, String scope, long timestamp, boolean readable) {
         return saveBodyStamp("notificationBody." + source.name(), scope, timestamp, readable);
+    }
+
+    void recordNotificationSaveFailure() {
+        synchronized (WEB_SETTINGS) {
+            int count = store.getInt("notificationSaveFailures", 0);
+            store.edit().putInt("notificationSaveFailures", count + 1)
+                    .putLong("notificationSaveFailureAt", System.currentTimeMillis()).apply();
+        }
+    }
+
+    int notificationSaveFailures() {
+        synchronized (WEB_SETTINGS) {
+            long at = store.getLong("notificationSaveFailureAt", 0);
+            long now = System.currentTimeMillis();
+            if (at <= 0 || now - at > 7L * 24 * 60 * 60_000) return 0;
+            return store.getInt("notificationSaveFailures", 0);
+        }
     }
 
     private long scopedStamp(String key, String scope) {

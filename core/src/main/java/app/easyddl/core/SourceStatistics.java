@@ -15,7 +15,14 @@ import java.util.Objects;
 
 /** Counts confirmed intake on this device. It receives local write times and opaque identities only. */
 public final class SourceStatistics {
-    public enum Health { HEALTHY, CHECKING, ATTENTION, PAUSED, UNKNOWN }
+    /** Shared state words. Platforms may add a contextual detail after the canonical label. */
+    public enum Health {
+        HEALTHY("正常"), CHECKING("检查中"), ATTENTION("需处理"), PAUSED("已暂停"), UNKNOWN("待检查");
+
+        public final String label;
+
+        Health(String label) { this.label = label; }
+    }
 
     public record Connection(String key, boolean configured, boolean connected, boolean automatic, Health recentHealth,
                              long lastAttemptAt, long lastSuccessAt, boolean currentCoverage) {

@@ -14,8 +14,20 @@ public record DeadlineFollowUp(AgendaReference reference, String phrase) {
     private static final Pattern CONTEXT_SET = Pattern.compile("^(?:(?:把|将)?\\s*截止(?:时间|日期)?\\s*)?("
             + DeadlineEdit.CHANGE + ")\\s*(.*)$");
     private static final Pattern CONTEXT_RESTORE = Pattern.compile("^(?:恢复|使用)\\s*(?:来源|原来的?|原始|原)(?:截止)?(?:时间|日期)$");
+    private static final Pattern CHANGE_CUE = Pattern.compile(DeadlineEdit.CHANGE
+            + "|调到|调至|改至|定到|定为|挪至|顺延到|顺延至|延到|延至|提前至|推迟至|改期到|改期至|推到|推至|改去|挪去");
+    private static final Pattern RESTORE_CUE = Pattern.compile("(?:恢复|使用)(?:来源|原来的?|原始|原)(?:截止)?(?:时间|日期)");
+    private static final Pattern READ_ONLY = Pattern.compile("几号|几点|什么时候|哪天|哪一天|多久|多少|哪个|哪条|哪项"
+            + "|是不是|是否|是什么|什么|了吗|了没|没有[。！!？?]*$");
 
     public static final String CHOOSE = "选择要校正的事项";
+
+    /** Whether the user's own words ask for a deadline change, for Agent proposal gating. */
+    public static boolean requested(String text) {
+        String plain = Intake.normalize(text);
+        return !plain.isEmpty() && !READ_ONLY.matcher(plain).find()
+                && (CHANGE_CUE.matcher(plain).find() || RESTORE_CUE.matcher(plain).find());
+    }
 
     public static AgendaReference.Choices<DeadlineEdit.Target> bound(DeadlineEdit.Target target) {
         return new AgendaReference.Choices<>(List.of(new AgendaReference.Choice<>(0, target)), false);

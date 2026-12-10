@@ -225,6 +225,11 @@ public final class LocalSync {
                 : UUID.nameUUIDFromBytes((workspace + "\nassignment\n" + assignmentKey).getBytes(StandardCharsets.UTF_8));
     }
 
+    public static boolean replacesDeletedHomework(UUID deleted, UUID canonical, SyncState.Item replacement) {
+        return canonical != null && !canonical.equals(deleted) && replacement != null
+                && replacement.summary().kind() == Intake.Kind.HOMEWORK;
+    }
+
     public static String restoredAction(UUID workspace, String actionKey) {
         var id = actionId(workspace, actionKey);
         return id == null ? null : restoredIdentity(id);

@@ -25,8 +25,21 @@ public record AgendaStatus(boolean done, Intake.Kind kind) implements AgendaActi
     private static final String ITEM_UNKNOWN = "可以说「把刚才那条标记已处理」或「把刚才那条恢复待办」。";
     static final String UNKNOWN = "可以说「把这些事项标记为已处理」或「把这些事项恢复为待办」。";
 
+    public static final String UNDO = "撤销";
+
     public String description() { return done ? "标记为已处理" : "恢复为待办"; }
     public String applied(int count) { return done ? "已处理 " + count + " 项" : "已恢复 " + count + " 项待办"; }
+
+    /** The inverse edit used by undo; applying it to freshly read targets restores the old state. */
+    public AgendaStatus reverse() { return new AgendaStatus(!done, kind); }
+
+    public String undoLabel() { return UNDO; }
+
+    /** The action the undo affordance will perform, e.g. "恢复为待办". */
+    public String undoDescription() { return reverse().description(); }
+
+    /** Confirmation copy after undo, i.e. the inverse operation's {@link #applied(int)}. */
+    public String undoApplied(int count) { return reverse().applied(count); }
 
     public boolean applies(Target target) { return target != null && target.done != done && matchesKind(target.kind); }
 

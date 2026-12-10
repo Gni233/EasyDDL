@@ -1,6 +1,11 @@
 package app.easyddl.android;
 
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
@@ -19,6 +24,12 @@ final class TimelineScrollView extends HorizontalScrollView {
     private final IntConsumer measured;
     private final Runnable layoutReady;
     private final TimelineDetent detent = new TimelineDetent();
+    private final Paint edgePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private int edgeColor = Color.TRANSPARENT;
+    private Shader leftEdge;
+    private Shader rightEdge;
+    private int edgeWidth;
+    private int edgeHeight;
     private boolean guarded;
     private boolean touching;
     private long wheelAt;
@@ -31,6 +42,56 @@ final class TimelineScrollView extends HorizontalScrollView {
         this.dayWidth = dayWidth;
         this.measured = measured;
         this.layoutReady = layoutReady;
+    }
+
+    /**
+     * A soft edge keeps a half-scrolled title or time readable as a fade instead of a hard
+     * mid-character clip. It never covers a side that can no longer scroll, so the first and last
+     * days stay fully legible.
+     */
+    void setEdgeFadeColor(int color) {
+        if (edgeColor == color) return;
+        edgeColor = color;
+        buildEdgeShaders();
+        invalidate();
+    }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        edgeWidth = width;
+        edgeHeight = height;
+        buildEdgeShaders();
+    }
+
+    private void buildEdgeShaders() {
+        if (edgeWidth <= 0 || Color.alpha(edgeColor) == 0) {
+            leftEdge = null;
+            rightEdge = null;
+            return;
+        }
+        int clear = edgeColor & 0x00ffffff;
+        int left = dp(10);
+        int right = dp(26);
+        leftEdge = new LinearGradient(0, 0, left, 0, edgeColor, clear, Shader.TileMode.CLAMP);
+        rightEdge = new LinearGradient(edgeWidth - right, 0, edgeWidth, 0, clear, edgeColor, Shader.TileMode.CLAMP);
+    }
+
+    @Override protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        if (edgeWidth <= 0 || edgeHeight <= 0) return;
+        if (leftEdge != null && canScrollHorizontally(-1)) {
+            edgePaint.setShader(leftEdge);
+            canvas.drawRect(0, 0, dp(10), edgeHeight, edgePaint);
+        }
+        if (rightEdge != null && canScrollHorizontally(1)) {
+            edgePaint.setShader(rightEdge);
+            canvas.drawRect(edgeWidth - dp(26), 0, edgeWidth, edgeHeight, edgePaint);
+        }
+        edgePaint.setShader(null);
+    }
+
+    private int dp(float value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
     @Override protected void onMeasure(int width, int height) {

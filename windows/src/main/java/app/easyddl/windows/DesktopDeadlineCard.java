@@ -55,6 +55,7 @@ final class DesktopDeadlineCard {
     private final Path directory;
     private final Supplier<List<WidgetAgenda.Row>> entries;
     private final Consumer<AgendaSelection.Ref> open;
+    private final Consumer<AgendaSelection.Ref> submit;
     private final Runnable changed;
     private final Timer maintenance = new Timer(5_000, event -> maintain());
     private Settings settings;
@@ -79,13 +80,21 @@ final class DesktopDeadlineCard {
     private String problem = "";
 
     DesktopDeadlineCard(JFrame agenda, Path directory, Supplier<List<WidgetAgenda.Row>> entries,
-                        Consumer<AgendaSelection.Ref> open, Runnable changed) {
+                        Consumer<AgendaSelection.Ref> open, Consumer<AgendaSelection.Ref> submit,
+                        Runnable changed) {
         this.agenda = agenda;
         this.directory = directory;
         this.entries = entries;
         this.open = open;
+        this.submit = submit;
         this.changed = changed;
         this.settings = Settings.read(directory.resolve(FILE));
+    }
+
+    /** Submission needs a live, still-open item with a usable link; anything else falls back to details. */
+    static boolean submissionAvailable(boolean resolved, boolean done, boolean submitted,
+                                       boolean sourceClosed, String link) {
+        return resolved && !done && !submitted && !sourceClosed && link != null && !link.isBlank();
     }
 
     boolean enabled() { return settings.enabled(); }
@@ -98,20 +107,62 @@ final class DesktopDeadlineCard {
     }
 
     void toggle() {
-        var next = new Settings(!enabled(), pin(), settings.anchor());
+        boolean enabled = !enabled();
+        var next = new Settings(enabled, pin(), settings.anchor(), true, enabled ? settings.dismissed() : true);
         if (!save(next)) {
             settings = next;
-            problem = enabled() ? "卡片仅本次显示，无法保存设置" : "卡片已关闭，无法保存设置";
+            problem = enabled ? "卡片仅本次显示，无法保存设置" : "卡片已关闭，无法保存设置";
         }
-        if (enabled()) start();
+        if (enabled) start();
         else stop();
         changed.run();
     }
 
     void pin(boolean pin) {
-        if (pin == pin() || !save(new Settings(enabled(), pin, settings.anchor()))) return;
+        if (pin == pin() || !save(new Settings(enabled(), pin, settings.anchor(),
+                settings.recommended(), settings.dismissed()))) return;
         if (window != null) updateAttachment();
         changed.run();
+    }
+
+    /** True once while the first real deadline can introduce the desktop card. */
+    boolean recommendationDue() {
+        return settings.recommendationDue();
+    }
+
+    boolean shouldRecommend(boolean firstRun, boolean agendaVisible, List<WidgetAgenda.Row> rows) {
+        return recommendationAllowed(firstRun, agendaVisible, enabled(), settings.recommended(),
+                settings.dismissed(), rows != null && !rows.isEmpty());
+    }
+
+    static boolean recommendationAllowed(boolean firstRun, boolean agendaVisible, boolean enabled,
+                                         boolean recommended, boolean dismissed, boolean hasEntries) {
+        return !firstRun && agendaVisible && !enabled && !recommended && !dismissed && hasEntries;
+    }
+
+    /** Records that the one-time recommendation was shown, before the user answers. */
+    boolean claimRecommendation() {
+        if (!settings.recommendationDue()) return false;
+        return save(new Settings(enabled(), pin(), settings.anchor(), true, settings.dismissed()));
+    }
+
+    /** "添加": persist the enabled state, record the recommendation, and start the card. */
+    boolean acceptRecommendation() {
+        var next = new Settings(true, pin(), settings.anchor(), true, settings.dismissed());
+        boolean saved = save(next);
+        if (!saved) settings = next;
+        start();
+        changed.run();
+        return saved;
+    }
+
+    /** "暂不" and later manual closes never ask again. */
+    boolean declineRecommendation() {
+        var next = new Settings(enabled(), pin(), settings.anchor(), true, true);
+        boolean saved = save(next);
+        if (!saved) settings = next;
+        changed.run();
+        return saved;
     }
 
     void start() {
@@ -148,19 +199,25 @@ final class DesktopDeadlineCard {
         if (current.isEmpty()) {
             var empty = Theme.button("打开事项", false, event -> open.accept(null));
             empty.getAccessibleContext().setAccessibleDescription("暂无即将截止的事项");
-            var caption = Theme.label("暂无即将截止的事项", 13, Theme.MUTED, false);
+            var caption = Theme.label("暂无即将截止的事项", app.easyddl.core.VisualMetrics.BODY_TEXT_SIZE,
+                    Theme.MUTED, false);
             caption.setBorder(BorderFactory.createEmptyBorder(0, 12, 0, 0));
             rows.add(caption);
             rows.add(empty);
         }
+        int index = 0;
         for (var entry : current) {
-            JButton button = entryButton(entry);
-            rows.add(button);
-            if (Objects.equals(ref, entry.ref())) button.requestFocusInWindow();
+            JPanel row = entryRow(index++, entry);
+            rows.add(row);
+            if (Objects.equals(ref, entry.ref())) {
+                for (var child : row.getComponents()) {
+                    if (child instanceof JButton button) { button.requestFocusInWindow(); break; }
+                }
+            }
         }
         for (var row : rows.getComponents()) trackHover(row);
         shown = current;
-        window.setSize(WIDTH, current.isEmpty() ? 108 : 48 + 38 * current.size());
+        window.setSize(WIDTH, current.isEmpty() ? 108 : 48 + 40 * current.size());
         if (window.getBackground().getAlpha() == 255 && window.getGraphicsConfiguration().getDevice()
                 .isWindowTranslucencySupported(GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSPARENT)) {
             int arc = CORNER_RADIUS * 2;
@@ -200,8 +257,8 @@ final class DesktopDeadlineCard {
         heading.setOpaque(false);
         heading.setLayout(new BoxLayout(heading, BoxLayout.X_AXIS));
         heading.setBorder(BorderFactory.createEmptyBorder(0, 8, 0, 0));
-        var title = Theme.label(TITLE, 15, Theme.INK, true);
-        countdown = Theme.label("", 12, Theme.MUTED, false);
+        var title = Theme.label(TITLE, app.easyddl.core.VisualMetrics.ITEM_TITLE_SIZE, Theme.INK, true);
+        countdown = Theme.label("", app.easyddl.core.VisualMetrics.SUPPORTING_TEXT_SIZE, Theme.MUTED, false);
         heading.add(title);
         heading.add(Box.createHorizontalStrut(9));
         heading.add(countdown);
@@ -260,17 +317,36 @@ final class DesktopDeadlineCard {
         card.setVisible(true);
     }
 
-    private JButton entryButton(WidgetAgenda.Row entry) {
-        var button = Theme.quietButton("", event -> open.accept(entry.ref()));
-        button.setLayout(new BorderLayout(7, 0));
-        button.setBorder(BorderFactory.createEmptyBorder(4, 9, 4, 9));
-        button.putClientProperty("agenda.ref", entry.ref());
-        var title = Theme.label("", 13, Theme.INK, false);
-        title.setText(entry.title());
-        button.add(title, BorderLayout.CENTER);
-        button.add(Theme.label(entry.deadlineLabel(), 11, entry.urgent() ? Theme.ACCENT_TEXT : Theme.MUTED, false), BorderLayout.EAST);
-        button.getAccessibleContext().setAccessibleName(entry.title() + "，" + entry.deadlineLabel());
-        return button;
+    private JPanel entryRow(int index, WidgetAgenda.Row entry) {
+        boolean lead = index == 0;
+        var row = new JPanel(new BorderLayout(4, 0)) {
+            @Override protected void paintComponent(Graphics canvas) {
+                if (lead) Theme.paintRounded(canvas, 0, 0, getWidth(), getHeight(), 8, Theme.RAIL, null);
+            }
+        };
+        row.setOpaque(false);
+
+        var openButton = Theme.quietButton("", event -> open.accept(entry.ref()));
+        openButton.setLayout(new BorderLayout(7, 0));
+        openButton.setBorder(BorderFactory.createEmptyBorder(4, 9, 4, 4));
+        openButton.putClientProperty("agenda.ref", entry.ref());
+        var title = Theme.ellipsisLabel(entry.title(),
+                lead ? app.easyddl.core.VisualMetrics.ITEM_TITLE_SIZE : app.easyddl.core.VisualMetrics.BODY_TEXT_SIZE,
+                Theme.INK, lead);
+        openButton.add(title, BorderLayout.CENTER);
+        openButton.add(Theme.label(entry.deadlineLabel(), app.easyddl.core.VisualMetrics.SUPPORTING_TEXT_SIZE,
+                entry.urgent() ? Theme.urgentText : Theme.MUTED, false), BorderLayout.EAST);
+        openButton.getAccessibleContext().setAccessibleName(entry.title() + "，" + entry.deadlineLabel() + "，打开详情");
+        row.add(openButton, BorderLayout.CENTER);
+
+        var submitButton = Theme.quietButton("›", event -> submit.accept(entry.ref()));
+        submitButton.setFont(Theme.font(16, false));
+        submitButton.setBorder(BorderFactory.createEmptyBorder(4, 10, 4, 10));
+        submitButton.putClientProperty("agenda.ref", entry.ref());
+        submitButton.setToolTipText("打开「" + entry.title() + "」的提交入口");
+        submitButton.getAccessibleContext().setAccessibleName("提交 " + entry.title());
+        row.add(submitButton, BorderLayout.EAST);
+        return row;
     }
 
     private void trackHover(Component component) {
@@ -304,7 +380,7 @@ final class DesktopDeadlineCard {
                 var available = activeScreens();
                 var anchor = DesktopCardPlacement.capture(card.getBounds(), available);
                 if (!anchor.equals(settings.anchor())) {
-                    var next = new Settings(enabled(), pin(), anchor);
+                    var next = new Settings(enabled(), pin(), anchor, settings.recommended(), settings.dismissed());
                     if (!save(next)) settings = next;  // Keep the current position even when persistence fails.
                 }
                 place(available);
@@ -374,11 +450,12 @@ final class DesktopDeadlineCard {
         }
     }
 
-    private record Settings(boolean enabled, boolean pin, DesktopCardPlacement.Anchor anchor) {
+    record Settings(boolean enabled, boolean pin, DesktopCardPlacement.Anchor anchor,
+                    boolean recommended, boolean dismissed) {
         static Settings read(Path path) {
             var values = new Properties();
             try (var input = Files.newInputStream(path)) { values.load(input); }
-            catch (IOException | IllegalArgumentException invalid) { return new Settings(false, false, null); }
+            catch (IOException | IllegalArgumentException invalid) { return new Settings(false, false, null, false, false); }
             DesktopCardPlacement.Anchor anchor = null;
             try {
                 if (values.containsKey("screen")) {
@@ -387,7 +464,13 @@ final class DesktopDeadlineCard {
                 }
             } catch (IllegalArgumentException invalid) { /* Ignore only the unusable screen position. */ }
             return new Settings(Boolean.parseBoolean(values.getProperty("enabled")),
-                    Boolean.parseBoolean(values.getProperty("pin")), anchor);
+                    Boolean.parseBoolean(values.getProperty("pin")), anchor,
+                    Boolean.parseBoolean(values.getProperty("recommended")),
+                    Boolean.parseBoolean(values.getProperty("dismissed")));
+        }
+
+        boolean recommendationDue() {
+            return !enabled && !recommended && !dismissed;
         }
 
         void save(Path directory) throws IOException {
@@ -398,6 +481,8 @@ final class DesktopDeadlineCard {
                 var values = new Properties();
                 values.setProperty("enabled", Boolean.toString(enabled));
                 values.setProperty("pin", Boolean.toString(pin));
+                values.setProperty("recommended", Boolean.toString(recommended));
+                values.setProperty("dismissed", Boolean.toString(dismissed));
                 if (anchor != null) {
                     values.setProperty("screen", anchor.screen());
                     values.setProperty("x", Double.toString(anchor.x()));

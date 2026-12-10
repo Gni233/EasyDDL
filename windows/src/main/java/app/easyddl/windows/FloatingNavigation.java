@@ -30,17 +30,18 @@ import javax.swing.event.MouseInputAdapter;
 final class FloatingNavigation extends JPanel {
     private static final int WIDTH = 224;
     private static final int MAX_WIDTH = 330;
-    private static final int HEIGHT = 110;
+    private static final int HEIGHT = 100;
     private static final int BUTTON_GAP = 64;
     private static final int GROWTH = 16;
-    private static final int SURFACE_HEIGHT = 55;
-    private static final int SURFACE_RADIUS = 16;
+    private static final int SURFACE_HEIGHT = AgendaLayout.NAV_SURFACE_HEIGHT;
+    private static final int SURFACE_RADIUS = AgendaLayout.NAV_SURFACE_RADIUS;
+    private static final int SURFACE_MARGIN = AgendaLayout.NAV_SURFACE_MARGIN;
     private static final int SHADOW_INSET = 4;
     private static final int SHADOW_SCALE = 2;
     private static final int FRAME_INTERVAL_MILLIS = 8;
     private static final double MAGNET_RADIUS = 106;
     private static final double RESPONSE = 19;
-    private static final Font CAPTION = Theme.font(11, false);
+    private static final Font CAPTION = Theme.font(app.easyddl.core.VisualMetrics.SUPPORTING_TEXT_SIZE, false);
     private static final Font BADGE = Theme.font(9, true);
     private static final BasicStroke GLYPH_STROKE = new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND);
     private static final BasicStroke BADGE_STROKE = new BasicStroke(2f);
@@ -105,6 +106,16 @@ final class FloatingNavigation extends JPanel {
     }
 
     @Override public Dimension getPreferredSize() { return new Dimension(MAX_WIDTH, HEIGHT); }
+
+    /** Painted dock bounds in this panel's coordinates; used to keep rows out from under it. */
+    java.awt.Rectangle surfaceArea() {
+        var bounds = surface.getBounds();
+        if (bounds.width <= 0 || bounds.height <= 0) {
+            bounds.setBounds(0, getHeight() - SURFACE_HEIGHT - SURFACE_MARGIN,
+                    getWidth(), SURFACE_HEIGHT + SURFACE_MARGIN);
+        }
+        return bounds;
+    }
 
     @Override public void doLayout() {
         refreshGeometry();
@@ -203,7 +214,8 @@ final class FloatingNavigation extends JPanel {
         double bias = 4 * (destinations.get(Destination.SOURCES).progress() - destinations.get(Destination.ITEMS).progress());
         double width = row + gutter;
         double x = Math.clamp((getWidth() - width) / 2.0 + bias, 0, getWidth() - width);
-        surface.setRoundRect(x, getHeight() - SURFACE_HEIGHT - 6, width, SURFACE_HEIGHT, SURFACE_RADIUS * 2, SURFACE_RADIUS * 2);
+        surface.setRoundRect(x, getHeight() - SURFACE_HEIGHT - SURFACE_MARGIN, width, SURFACE_HEIGHT,
+                SURFACE_RADIUS * 2, SURFACE_RADIUS * 2);
         double start = x + gutter / 2.0;
         for (var button : destinations.values()) {
             double span = baseWidth + growth * button.progress();
@@ -238,7 +250,8 @@ final class FloatingNavigation extends JPanel {
 
     private static BufferedImage buildShadow() {
         int width = WIDTH - 8 + SHADOW_INSET * 2;
-        var image = new BufferedImage(width * SHADOW_SCALE, (SURFACE_HEIGHT + 6) * SHADOW_SCALE, BufferedImage.TYPE_INT_ARGB_PRE);
+        var image = new BufferedImage(width * SHADOW_SCALE, (SURFACE_HEIGHT + SURFACE_MARGIN) * SHADOW_SCALE,
+                BufferedImage.TYPE_INT_ARGB_PRE);
         var g = image.createGraphics();
         g.scale(SHADOW_SCALE, SHADOW_SCALE);
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -296,8 +309,8 @@ final class FloatingNavigation extends JPanel {
 
         void shapeAt(double centerX) {
             double progress = progress();
-            double diameter = Math.min(40 + 12 * progress, Math.max(0, getWidth() - 10));
-            double centerY = getHeight() - 34 - 7 * progress;
+            double diameter = Math.min(34 + 10 * progress, Math.max(0, getWidth() - 10));
+            double centerY = getHeight() - SURFACE_MARGIN - SURFACE_HEIGHT / 2.0 - 3 * progress;
             circle.setFrame(centerX - diameter / 2, centerY - diameter / 2, diameter, diameter);
             focusRing.setFrame(circle.x - 3, circle.y - 3, diameter + 6, diameter + 6);
             placeBadge();
@@ -319,7 +332,9 @@ final class FloatingNavigation extends JPanel {
             if (!super.contains(x, y)) return false;
             if (circle.contains(x, y)) return true;
             if (!badgeText.isEmpty() && badgeShape.contains(x, y)) return true;
-            return x >= 3 && x < getWidth() - 3 && y >= getHeight() - SURFACE_HEIGHT - 5 && y < getHeight() - 7;
+            return x >= 3 && x < getWidth() - 3
+                    && y >= getHeight() - SURFACE_HEIGHT - SURFACE_MARGIN
+                    && y < getHeight() - SURFACE_MARGIN;
         }
 
         @Override protected void paintComponent(Graphics canvas) {
@@ -328,7 +343,7 @@ final class FloatingNavigation extends JPanel {
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             var model = getModel();
             if (model.isSelected() || model.isPressed()) {
-                g.setColor(model.isSelected() ? Theme.INK : Theme.SELECTED);
+                g.setColor(model.isSelected() ? Theme.SELECTED : Theme.RAIL);
                 g.fill(circle);
             } else {
                 float tint = model.isRollover() && !animationsEnabled() ? 1f : (float) Math.min(1, progress() * 1.3);
@@ -350,7 +365,7 @@ final class FloatingNavigation extends JPanel {
                 double scale = circle.width / 31;
                 g.translate(circle.getCenterX() - 9.5 * scale, circle.getCenterY() - 9.5 * scale);
                 g.scale(scale, scale);
-                g.setColor(model.isSelected() ? Theme.SURFACE : Theme.INK);
+                g.setColor(Theme.INK);
                 g.setStroke(GLYPH_STROKE);
                 g.draw(glyph);
                 g.setTransform(transform);

@@ -32,7 +32,8 @@ final class SourceHealthScreen {
     enum RecoveryKind { COURSE, CHAT, APP, NOTIFICATIONS, WEB, PENDING_WEB, CALENDAR_ADDRESS }
     record Recovery(RecoveryKind kind, String key, String caption) {}
     record Row(String label, String type, String status, String coverage, Connection connection, Recovery recovery) {}
-    record Snapshot(List<Row> rows, SourceStatistics.Snapshot statistics, Map<String, Integer> deadlineGaps) {
+    record Snapshot(List<Row> rows, SourceStatistics.Snapshot statistics, Map<String, Integer> deadlineGaps,
+                    int saveFailures) {
         Snapshot { rows = List.copyOf(rows); deadlineGaps = Map.copyOf(deadlineGaps); }
     }
 
@@ -65,7 +66,7 @@ final class SourceHealthScreen {
             android.util.Log.w("EasyDdl", "Could not read local intake statistics.");
         }
         var statistics = SourceStatistics.compute(now, zone, history.startedAt(), connections, history.originals(), history.items());
-        return new Snapshot(rows, statistics, deadlineGaps);
+        return new Snapshot(rows, statistics, deadlineGaps, preferences.notificationSaveFailures());
     }
 
     private static void readCourses(Context app, Intake.Rule rule, boolean implicit, List<Row> rows) {
@@ -73,7 +74,7 @@ final class SourceHealthScreen {
         for (var provider : CourseLinks.ACTIVE_PROVIDERS) {
             var course = courses.sourceHealth(provider, rule);
             if ((!course.active() || implicit) && !course.connected() && course.state().isEmpty()) {
-                rows.add(new Row(provider.label, "课程平台", "尚未设置汇入", "", new Connection("course:" + provider.name(),
+                rows.add(new Row(provider.label, "课程平台", state(Health.UNKNOWN, "尚未设置汇入"), "", new Connection("course:" + provider.name(),
                         false, false, false, Health.UNKNOWN, 0, 0, false), null));
                 continue;
             }
@@ -88,16 +89,16 @@ final class SourceHealthScreen {
                 default -> course.connected() ? Health.UNKNOWN : Health.ATTENTION;
             };
             String status = switch (health) {
-                case PAUSED -> "已暂停";
-                case CHECKING -> "检查中";
-                case HEALTHY -> "正常";
-                case UNKNOWN -> "等待检查";
-                case ATTENTION -> switch (course.state()) {
+                case PAUSED -> state(Health.PAUSED, "");
+                case CHECKING -> state(Health.CHECKING, "");
+                case HEALTHY -> state(Health.HEALTHY, "");
+                case UNKNOWN -> state(Health.UNKNOWN, "");
+                case ATTENTION -> state(Health.ATTENTION, switch (course.state()) {
                     case "LOGIN" -> "需重新登录";
                     case "UNAVAILABLE" -> "课程页不可用";
                     case "PARTIAL" -> "部分课程待核对";
                     default -> "需连接";
-                };
+                });
             };
             var coverage = new ArrayList<String>(2);
             if (course.state().equals("PARTIAL") && attempt.matches(current) && attempt.hasCounts() && attempt.total() > 0) {
@@ -163,15 +164,15 @@ final class SourceHealthScreen {
         boolean latestCheck = check.outcome() != null && check.at() >= liveAttempt;
         Health health;
         String status;
-        if (!granted) { health = Health.ATTENTION; status = "需授权"; }
-        else if (!enabled) { health = Health.PAUSED; status = "已暂停"; }
-        else if (!connected) { health = Health.ATTENTION; status = "通知等待连接"; }
-        else if (latestCheck && check.outcome() == NotificationReplay.Outcome.PARTIAL) { health = Health.ATTENTION; status = "部分已读"; }
-        else if (latestCheck && check.outcome() == NotificationReplay.Outcome.UNAVAILABLE) { health = Health.ATTENTION; status = "暂未读到通知"; }
-        else if (latestCheck && check.readable() == 0) { health = Health.UNKNOWN; status = "暂无留存正文"; }
-        else if (body.latest() < 0 && -body.latest() > lastSuccess) { health = Health.ATTENTION; status = "最近通知无正文"; }
-        else if (lastSuccess > 0 && lastSuccess >= lastAttempt) { health = Health.HEALTHY; status = "正常"; }
-        else { health = Health.UNKNOWN; status = "等待通知检查"; }
+        if (!granted) { health = Health.ATTENTION; status = state(health, "需授权"); }
+        else if (!enabled) { health = Health.PAUSED; status = state(health, ""); }
+        else if (!connected) { health = Health.ATTENTION; status = state(health, "通知等待连接"); }
+        else if (latestCheck && check.outcome() == NotificationReplay.Outcome.PARTIAL) { health = Health.ATTENTION; status = state(health, "部分已读"); }
+        else if (latestCheck && check.outcome() == NotificationReplay.Outcome.UNAVAILABLE) { health = Health.ATTENTION; status = state(health, "暂未读到通知"); }
+        else if (latestCheck && check.readable() == 0) { health = Health.UNKNOWN; status = state(health, "暂无留存正文"); }
+        else if (body.latest() < 0 && -body.latest() > lastSuccess) { health = Health.ATTENTION; status = state(health, "最近通知无正文"); }
+        else if (lastSuccess > 0 && lastSuccess >= lastAttempt) { health = Health.HEALTHY; status = state(health, ""); }
+        else { health = Health.UNKNOWN; status = state(health, "等待通知检查"); }
         String coverage = health == Health.HEALTHY && directRead > check.at() ? "最近已读到通知正文"
                 : check.readable() >= 0 ? "系统保留通知有正文 " + check.readable() + " 条" : "";
         String caption = !granted ? "授权后补查" : !enabled ? "开启采集并补查" : !connected ? "重新接入并补查" : "补查通知";
@@ -189,11 +190,11 @@ final class SourceHealthScreen {
             boolean checking = check.active() && WebFeedJob.checking(FeedRefresh.Target.from(rule, address));
             var health = checking ? Health.CHECKING : check.health();
             String status = switch (health) {
-                case HEALTHY -> "正常";
-                case CHECKING -> checking ? "检查中" : "部分已读";
-                case ATTENTION -> check.latestAttempt() == FeedChecks.Attempt.PERMISSION_REQUIRED ? "需权限" : "检查失败";
-                case PAUSED -> "已暂停";
-                case UNKNOWN -> "等待检查";
+                case HEALTHY -> state(health, "");
+                case CHECKING -> state(health, checking ? "" : "部分已读");
+                case ATTENTION -> state(health, check.latestAttempt() == FeedChecks.Attempt.PERMISSION_REQUIRED ? "需权限" : "检查失败");
+                case PAUSED -> state(health, "");
+                case UNKNOWN -> state(health, "");
             };
             boolean calendar = rule.calendarFeed(address);
             var named = rule.websiteNames().get(address);
@@ -214,7 +215,13 @@ final class SourceHealthScreen {
     }
 
     private static Row waiting(String key, String label, String type, String status, Recovery recovery) {
-        return new Row(label, type, status, "", new Connection(key, true, false, false, Health.ATTENTION, 0, 0, false), recovery);
+        return new Row(label, type, state(Health.ATTENTION, status), "",
+                new Connection(key, true, false, false, Health.ATTENTION, 0, 0, false), recovery);
+    }
+
+    /** Canonical shared state word, plus the source-specific next step when there is one. */
+    private static String state(Health health, String detail) {
+        return detail == null || detail.isBlank() ? health.label : health.label + " · " + detail;
     }
 
     private static int priority(Health health) {
@@ -245,6 +252,12 @@ final class SourceHealthScreen {
             var result = ui.text(feedback, 12, ui.colors.muted(), false);
             result.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
             ui.add(body, result, 7);
+        }
+        if (view.saveFailures() > 0) {
+            var warning = ui.text("最近有 " + view.saveFailures() + " 条通知未能保存，请检查本机存储空间后重试。",
+                    12, ui.colors.ochre(), false);
+            warning.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            ui.add(body, warning, 7);
         }
 
         var statistics = view.statistics();

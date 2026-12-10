@@ -1,5 +1,6 @@
 package app.easyddl.windows;
 
+import app.easyddl.core.AgendaItemAction;
 import app.easyddl.core.AgendaReminder;
 import app.easyddl.core.AgendaStatus;
 import app.easyddl.core.ChatGroups;
@@ -8,6 +9,8 @@ import app.easyddl.core.CourseProgress;
 import app.easyddl.core.CourseRoster;
 import app.easyddl.core.HomeworkDates;
 import app.easyddl.core.DeadlineEdit;
+import app.easyddl.core.DeadlineFollowUp;
+import app.easyddl.core.InstructionPlan;
 import app.easyddl.core.Intake;
 import app.easyddl.core.InterfaceStyle;
 import app.easyddl.core.UcasLecturePortal;
@@ -53,7 +56,7 @@ final class HarnessWorkspace implements Workspace {
     @Override public List<Tool> tools() {
         var available = new ArrayList<>(List.of(listItems(), readItem(), intakeCoverage(), proposeRulePlan(),
                 proposeChatCheck(), proposeDeadline(), proposeStatus(), proposeReminder(), UcasLecturePortal.tool(instruction),
-                InterfaceStyle.tool(inbox.directory(), DesktopAppearance.read(inbox.directory()).palette())));
+                InterfaceStyle.tool(inbox.directory(), DesktopAppearance.read(inbox.directory()).palette(), instruction)));
         if (mayRequestEffort) available.add(requestReasoningEffort());
         return List.copyOf(available);
     }
@@ -62,6 +65,9 @@ final class HarnessWorkspace implements Workspace {
         return tool("propose_rule_plan", "为用户原话生成持续汇入、标题格式或多次提醒的规则预览。无需读取或逐条修改已有事项。",
                 objectSchema(new JSONObject()), Tool.Mode.PROPOSE, arguments -> {
             if (arguments.length() != 0) throw new IllegalArgumentException("这项操作使用用户原来的要求，无需参数。");
+            if (!InstructionPlan.requestsRulePlan(instruction)) {
+                throw new IllegalArgumentException("请由用户明确要求长期生效的汇入、标题、排序或提醒规则。");
+            }
             return Tool.Outcome.propose(new JSONObject(),
                     new Proposal("propose_rule_plan", "准备汇入和事项规则预览", arguments, null, null));
         });
@@ -271,6 +277,7 @@ final class HarnessWorkspace implements Workspace {
                 .put("reset", booleanType("true 表示恢复来源时间")));
         return tool("propose_deadline", "提出校正一项事项的截止时间，需用户确认。", parameters,
                 Tool.Mode.PROPOSE, arguments -> {
+                    requireRequested(DeadlineFollowUp.requested(instruction), "截止时间校正");
                     long id = requiredId(arguments);
                     var target = inbox.deadlineTarget(id);
                     if (target == null) throw new IllegalArgumentException("这条事项当前不能校正截止时间。");
@@ -298,6 +305,7 @@ final class HarnessWorkspace implements Workspace {
                 .put("done", booleanType("true 标为已处理，false 恢复为待办")));
         return tool("propose_status", "提出修改一项事项的处理状态，需用户确认。", parameters,
                 Tool.Mode.PROPOSE, arguments -> {
+                    requireRequested(requestedAction() == AgendaItemAction.Type.STATUS, "处理状态修改");
                     long id = requiredId(arguments);
                     if (!arguments.has("done") || arguments.isNull("done")) throw new IllegalArgumentException("请说明要标记已处理还是恢复待办。");
                     if (!(arguments.opt("done") instanceof Boolean done)) throw new IllegalArgumentException("请提供有效的处理状态。");
@@ -319,6 +327,7 @@ final class HarnessWorkspace implements Workspace {
                 .put("minutes", integer("提前多少分钟提醒；0 关闭；null 恢复默认")));
         return tool("propose_reminder", "提出修改一项事项的截止提醒，需用户确认。", parameters,
                 Tool.Mode.PROPOSE, arguments -> {
+                    requireRequested(requestedAction() == AgendaItemAction.Type.REMINDER, "截止提醒修改");
                     long id = requiredId(arguments);
                     if (!arguments.has("minutes")) throw new IllegalArgumentException("请说明提前多久提醒、关闭提醒或恢复默认。");
                     Integer minutes = null;
@@ -337,6 +346,19 @@ final class HarnessWorkspace implements Workspace {
                     return Tool.Outcome.propose(new JSONObject().put("ok", true).put("summary", summary),
                             new Proposal("propose_reminder", summary, arguments, target, edit));
                 });
+    }
+
+    private AgendaItemAction.Type requestedAction() {
+        try {
+            var action = AgendaItemAction.read(instruction, true);
+            return action == null ? null : action.type();
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private static void requireRequested(boolean requested, String action) {
+        if (!requested) throw new IllegalArgumentException("请由用户明确要求" + action + "。");
     }
 
     private DeadlineEdit absolute(JSONObject arguments, long now) {

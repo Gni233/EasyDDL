@@ -1,5 +1,6 @@
 package app.easyddl.windows;
 
+import app.easyddl.core.ActionGuard;
 import app.easyddl.core.AgentMarkdown;
 
 import app.easyddl.core.AgendaSelection;
@@ -17,16 +18,27 @@ import java.awt.Graphics2D;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Rectangle;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.dnd.DnDConstants;
+import java.awt.dnd.DropTarget;
+import java.awt.dnd.DropTargetAdapter;
+import java.awt.dnd.DropTargetDragEvent;
+import java.awt.dnd.DropTargetDropEvent;
 import java.awt.event.ComponentAdapter;
 import java.awt.event.ComponentEvent;
 import java.awt.event.FocusAdapter;
 import java.awt.event.FocusEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JComponent;
@@ -89,6 +101,7 @@ final class IntakePage extends JPanel {
     private final Desk desk = new Desk();
     private final JScrollPane scroll = new JScrollPane(desk);
     private final LinkedHashMap<DraftKey, Draft> drafts = new LinkedHashMap<>();
+    private final ActionGuard sendGuard = new ActionGuard();
     private final Runnable configure;
     private Context context;
     private IntakeConversation conversation = new IntakeConversation();
@@ -119,6 +132,7 @@ final class IntakePage extends JPanel {
         editor.getInputMap().put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK), "insert-break");
         registerKeyboardAction(event -> { if (!busy) cancel.run(); }, KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
                 JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        installDrop();
         editor.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { edited(); }
             @Override public void removeUpdate(DocumentEvent event) { edited(); }
@@ -336,6 +350,76 @@ final class IntakePage extends JPanel {
         focusEditor();
     }
 
+    /** Dropping text or a readable transcript inserts it at the caret instead of replacing a draft. */
+    private void installDrop() {
+        new DropTarget(editor, DnDConstants.ACTION_COPY, new DropTargetAdapter() {
+            @Override public void dragOver(DropTargetDragEvent event) {
+                if (accepts(event.getTransferable())) event.acceptDrag(DnDConstants.ACTION_COPY);
+                else event.rejectDrag();
+            }
+
+            @Override public void drop(DropTargetDropEvent event) {
+                if (busy) {
+                    event.rejectDrop();
+                    feedback("正在处理上一条要求，完成后再拖入。", false);
+                    return;
+                }
+                try {
+                    var transfer = event.getTransferable();
+                    if (transfer.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                        event.acceptDrop(DnDConstants.ACTION_COPY);
+                        var files = (List<?>) transfer.getTransferData(DataFlavor.javaFileListFlavor);
+                        String text = files.stream().filter(File.class::isInstance).map(File.class::cast)
+                                .filter(file -> file.isFile() && file.length() <= 2_000_000L)
+                                .map(IntakePage::readText).filter(Objects::nonNull)
+                                .collect(Collectors.joining("\n\n"));
+                        if (text.isBlank()) {
+                            event.dropComplete(false);
+                            feedback("拖入的文件没有可读取的文本。", false);
+                        } else {
+                            insert(text);
+                            event.dropComplete(true);
+                        }
+                    } else if (transfer.isDataFlavorSupported(DataFlavor.stringFlavor)) {
+                        event.acceptDrop(DnDConstants.ACTION_COPY);
+                        insert((String) transfer.getTransferData(DataFlavor.stringFlavor));
+                        event.dropComplete(true);
+                    } else {
+                        event.rejectDrop();
+                    }
+                } catch (Exception unavailable) {
+                    event.dropComplete(false);
+                    feedback("无法读取拖入的内容，可以直接粘贴文本。", false);
+                }
+            }
+
+            private boolean accepts(java.awt.datatransfer.Transferable transfer) {
+                return transfer != null && (transfer.isDataFlavorSupported(DataFlavor.javaFileListFlavor)
+                        || transfer.isDataFlavorSupported(DataFlavor.stringFlavor));
+            }
+        });
+    }
+
+    private void insert(String dropped) {
+        if (dropped == null || dropped.isBlank()) return;
+        int caret = editor.getCaretPosition();
+        try {
+            editor.getDocument().insertString(caret, dropped, null);
+        } catch (javax.swing.text.BadLocationException unavailable) {
+            editor.append(dropped);
+        }
+        editor.setCaretPosition(Math.min(editor.getDocument().getLength(), caret + dropped.length()));
+        focusEditor();
+    }
+
+    private static String readText(File file) {
+        try {
+            return Files.readString(file.toPath(), StandardCharsets.UTF_8);
+        } catch (IOException unreadable) {
+            return null;
+        }
+    }
+
     void focusEditor() {
         SwingUtilities.invokeLater(() -> { if (editor.isShowing()) editor.requestFocusInWindow(); });
     }
@@ -453,20 +537,25 @@ final class IntakePage extends JPanel {
 
     private void submit() {
         if (!primary.isEnabled()) return;
-        String message = text().strip();
-        int limit = context.target() == null ? 1000 : 200;
-        if (message.length() > limit) { feedback("请输入 1 至 " + limit + " 字的要求。", false); return; }
-        clearReview();
-        responseActions.removeAll();
-        responseContent.removeAll();
-        notice = "";
-        conversation.send(message);
-        setText("");
-        active = new Submission(context, message, agentEnabled(), ++revision);
-        controls();
-        redraw();
-        followEnd();
-        submit.accept(active);
+        if (!sendGuard.begin("intake:send")) return;
+        try {
+            String message = text().strip();
+            int limit = context.target() == null ? 1000 : 200;
+            if (message.length() > limit) { feedback("请输入 1 至 " + limit + " 字的要求。", false); return; }
+            clearReview();
+            responseActions.removeAll();
+            responseContent.removeAll();
+            notice = "";
+            conversation.send(message);
+            setText("");
+            active = new Submission(context, message, agentEnabled(), ++revision);
+            controls();
+            redraw();
+            followEnd();
+            submit.accept(active);
+        } finally {
+            sendGuard.end("intake:send");
+        }
     }
 
     private void clearReview() {

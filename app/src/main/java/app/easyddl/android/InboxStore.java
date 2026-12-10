@@ -1,5 +1,6 @@
 package app.easyddl.android;
 
+import app.easyddl.core.ActionGuard;
 import app.easyddl.core.AgendaActivity;
 import app.easyddl.core.ApprovalReceipts;
 import app.easyddl.core.AppDeadlineLearning;
@@ -371,7 +372,7 @@ final class InboxStore extends SQLiteOpenHelper {
                             ? LocalSync.assignmentId(workspace, CourseLinks.assignmentKey(item.link())) : null;
                     Long target = canonical == null ? null : locations.get(canonical);
                     var destination = canonical == null ? null : active.get(canonical);
-                    boolean attach = destination != null && destination.summary().kind() == Intake.Kind.HOMEWORK && !canonical.equals(link.getKey())
+                    boolean attach = LocalSync.replacesDeletedHomework(link.getKey(), canonical, destination)
                             && syncReference(database, link.getValue()) == null && !evidence(link.getValue()).isEmpty()
                             && (target == null || syncReference(database, target) != null);
                     if (!attach) {
@@ -787,25 +788,34 @@ final class InboxStore extends SQLiteOpenHelper {
         return hasOriginal(getReadableDatabase(), fingerprint);
     }
 
+    private <T> T writeWithSettings(java.util.function.Function<SQLiteDatabase, T> action) {
+        // Match sync and source refreshes: settings lock first, SQLite writer second.
+        return preferences.withSyncSettings(() -> {
+            var database = getWritableDatabase();
+            database.beginTransaction();
+            try {
+                T result = action.apply(database);
+                database.setTransactionSuccessful();
+                return result;
+            } finally { database.endTransaction(); }
+        });
+    }
+
     List<Result> captureImport(PastedMessages.Prepared prepared) {
         if (!prepared.dated()) {
             var message = prepared.messages().get(0);
             return List.of(capture(prepared.source(), prepared.origin(), message.body(), message.time(), prepared.chosen(), false));
         }
         if (prepared.messages().isEmpty()) return List.of();
-        var database = getWritableDatabase();
-        var results = new ArrayList<Result>();
         var afterCommit = new ArrayList<Runnable>();
-        database.beginTransaction();
-        try {
+        var results = writeWithSettings(database -> {
+            var saved = new ArrayList<Result>();
             for (var message : prepared.messages()) {
-                results.add(capture(prepared.source(), prepared.origin(), message.body(), message.time(), prepared.chosen(),
+                saved.add(capture(prepared.source(), prepared.origin(), message.body(), message.time(), prepared.chosen(),
                         false, false, null, null, null, null, null, message.candidate(), afterCommit));
             }
-            database.setTransactionSuccessful();
-        } finally {
-            database.endTransaction();
-        }
+            return saved;
+        });
         afterCommit.forEach(Runnable::run);
         return results;
     }
@@ -1098,24 +1108,23 @@ final class InboxStore extends SQLiteOpenHelper {
                                      CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts,
                                      boolean linkedHomework, Intake.Kind requiredKind, boolean restoring) {
         if (parts.isEmpty()) return Result.IGNORED;
-        var database = getWritableDatabase();
         var afterCommit = new ArrayList<Runnable>();
-        Result delivery = Result.IGNORED;
-        var refs = new ArrayList<AgendaSelection.Ref>();
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
         String trimmed = trim(body, 12_000);
         String original = messageFingerprint("live:", source, trim(origin, 240), date + '\n', trimmed);
-        database.beginTransaction();
-        try {
+        var result = writeWithSettings(database -> {
+            Result delivery = Result.IGNORED;
+            var refs = new ArrayList<AgendaSelection.Ref>();
             var legacy = linkedHomework ? untouchedCombinedHomework(database, original, source, trim(origin, 240), trimmed) : null;
             var children = new HashSet<Long>();
             boolean canFinishLegacy = legacy != null;
+            var messages = parts;
             // Retain the earlier interpretation unless every section identifies its own assignment.
             if (!linkedHomework && hasOriginal(database, original)) {
                 if (requiredKind != null) return Result.IGNORED;
-                parts = List.of(body);
+                messages = List.of(body);
             }
-            for (String part : parts) {
+            for (String part : messages) {
                 var saved = capture(source, origin, part, timestamp, null, false, false, null, group, null, null,
                         conversation, null, afterCommit, "", requiredKind, restoring, "");
                 refs.addAll(saved.refs());
@@ -1128,7 +1137,7 @@ final class InboxStore extends SQLiteOpenHelper {
                             && CourseLinks.assignmentMatch(exact, CourseLinks.assignmentKey(child.link())) == 2 && children.add(child.id());
                 }
             }
-            if (canFinishLegacy && children.size() == parts.size()) {
+            if (canFinishLegacy && children.size() == messages.size()) {
                 var values = new ContentValues();
                 values.put("done", 1);
                 values.put("completed_at", System.currentTimeMillis());
@@ -1139,12 +1148,10 @@ final class InboxStore extends SQLiteOpenHelper {
                     Reminders.schedule(context);
                 });
             }
-            database.setTransactionSuccessful();
-        } finally {
-            database.endTransaction();
-        }
+            return new Result(delivery.id(), delivery.added(), delivery.changed(), List.copyOf(refs));
+        });
         afterCommit.forEach(Runnable::run);
-        return new Result(delivery.id(), delivery.added(), delivery.changed(), List.copyOf(refs));
+        return result;
     }
 
     private Entry untouchedCombinedHomework(SQLiteDatabase database, String fingerprint, Intake.Source source, String origin, String body) {
@@ -1260,7 +1267,8 @@ final class InboxStore extends SQLiteOpenHelper {
                     HomeworkDates.listTime(text, timestamp, zone), false);
         }
         Preferences preferences = new Preferences(context);
-        var rule = preferences.rule();
+        var intakeRule = preferences.rule();
+        var rule = intakeRule;
         String publicOrigin = feedKey == null ? "" : PublicWebSync.publicationOrigin(rule, webAddress);
         if (webAddress != null) rule = rule.forWeb(webAddress);
         var learned = preferences.homeworkPatterns();
@@ -1350,7 +1358,7 @@ final class InboxStore extends SQLiteOpenHelper {
             else if (restored != null && restored.kind() == Intake.Kind.HOMEWORK) previous = restored;
             else if (liveHomework && (assignment == null || keyed == null
                     || CourseLinks.assignmentMatch(assignment, CourseLinks.assignmentKey(keyed.link())) == 0)) {
-                previous = findHomework(database, sender, text, candidate, platform, web, learned, timestamp, homeworkConversation);
+                previous = findHomework(database, sender, text, candidate, platform, web, learned, intakeRule, timestamp, homeworkConversation);
             }
             if (previous == null && candidate.link() != null && candidate.kind() != Intake.Kind.HOMEWORK
                     && (candidate.kind() != Intake.Kind.OTHER || GeneralItems.linkKey(candidate.link()) != null)) {
@@ -1949,7 +1957,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private Entry findHomework(SQLiteDatabase db, String context, String body, Intake.Candidate incoming, boolean platform, boolean web,
-                               HomeworkPatterns.Rules learned, long now, String conversationKey) {
+                               HomeworkPatterns.Rules learned, Intake.Rule rule, long now, String conversationKey) {
         var wanted = HomeworkMatch.describe(incoming.title(), incoming.link(), now,
                 List.of(new HomeworkMatch.Original(context, body, incoming.link(), platform, false, web)), learned);
         if (wanted.links().size() > 1 || wanted.links().isEmpty() && wanted.courses().isEmpty() && wanted.publications().isEmpty()) return null;
@@ -1958,7 +1966,7 @@ final class InboxStore extends SQLiteOpenHelper {
         boolean ucas = !linkless && CourseLinks.Provider.UCAS.accepts(incoming.link());
         boolean inferConversation = linkless && !conversationKey.isEmpty();
         var checked = ucas || inferConversation
-                ? CourseChatGroups.verifiedTargets(this.context, preferences.rule(), CourseChatGroups.roster(this.context)) : Map.<String, String>of();
+                ? CourseChatGroups.verifiedTargets(this.context, rule, CourseChatGroups.roster(this.context)) : Map.<String, String>of();
         String groupClass = checked.get(conversationKey);
         var verifiedClass = groupClass == null ? Set.<String>of() : Set.of(groupClass);
         var candidates = homeworkProofs(db, learned, now - HomeworkMatch.TERM_WINDOW, 501, checked);
@@ -2177,6 +2185,17 @@ final class InboxStore extends SQLiteOpenHelper {
 
     Entry find(long id) {
         return find(getReadableDatabase(), "id", Long.toString(id));
+    }
+
+    /** Finds an item by id, following a merge forward so old notifications and widgets still open it. */
+    Entry findOrMerged(long id) {
+        var entry = find(id);
+        if (entry != null) return entry;
+        try (var row = getReadableDatabase().rawQuery("SELECT " + ENTRY_COLUMNS + " FROM entries WHERE id = ("
+                + "SELECT v.entry_id FROM item_merges m JOIN evidence v ON v.fingerprint = m.fingerprint "
+                + "WHERE m.old_id = ? LIMIT 1)", new String[]{Long.toString(id)})) {
+            return row.moveToFirst() ? entry(row) : null;
+        }
     }
 
     Entry exactAssignment(String address) {
@@ -3021,7 +3040,7 @@ final class InboxStore extends SQLiteOpenHelper {
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try {
-            for (var target : targets) if (!edit.applies(target) || !target.equals(reminderTarget(database, target.ref(), now, rules, roster))) return false;
+            if (!ActionGuard.stillCurrent(targets, edit::applies, target -> reminderTarget(database, target.ref(), now, rules, roster))) return false;
             var values = new ContentValues();
             if (edit.minutes() == null) values.putNull("reminder_override");
             else values.put("reminder_override", edit.minutes());
@@ -3040,7 +3059,7 @@ final class InboxStore extends SQLiteOpenHelper {
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try {
-            for (var target : targets) if (!edit.applies(target) || !target.equals(statusTarget(database, target.ref()))) return false;
+            if (!ActionGuard.stillCurrent(targets, edit::applies, target -> statusTarget(database, target.ref()))) return false;
             var values = manualStatus(edit.done());
             long restoredAt = System.currentTimeMillis();
             for (var target : targets) {
@@ -3640,7 +3659,6 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private NoticeBackfill saveCourseBackfill(List<CourseBackfill.Work> rows, Map<String, String> checkedGroups,
                                               boolean completeRun, Set<Long> focusedItems, Set<CourseBackfill.Work> exactClassRows) {
-        var database = getWritableDatabase();
         var current = new LinkedHashMap<Long, Entry>();
         var dismissed = new LinkedHashSet<Long>();
         var zone = ZoneId.systemDefault();
@@ -3648,13 +3666,10 @@ final class InboxStore extends SQLiteOpenHelper {
         long cutoff = CourseReview.cutoff(now, zone);
         var refs = new ArrayList<AgendaSelection.Ref>();
         boolean checkMisplaced = focusedItems == null && !checkedGroups.isEmpty() && !exactClassRows.isEmpty();
-        CourseBackfill.Matches matches;
-        database.beginTransaction();
-        try {
+        var matches = writeWithSettings(database -> {
             var items = query("kind = 'HOMEWORK' AND demo = 0", null, "id");
             if (!checkMisplaced && items.stream().noneMatch(item -> item.updated() >= cutoff && CourseLinks.assignmentKey(item.link()) == null)) {
-                database.setTransactionSuccessful();
-                return new NoticeBackfill(List.of(), Set.of());
+                return new CourseBackfill.Matches(Map.of(), Set.of());
             }
             items.forEach(item -> current.put(item.id(), item));
             if (focusedItems == null) CourseBackfill.restoredRows(syncWorkspace(database), rows, preferences.rule()).forEach((identity, work) -> {
@@ -3665,9 +3680,9 @@ final class InboxStore extends SQLiteOpenHelper {
                 }
             });
             var candidates = backfillLocals(new ArrayList<>(current.values()), checkedGroups, cutoff);
-            matches = CourseBackfill.inspectMatches(candidates, rows, zone, now, completeRun,
+            var inspected = CourseBackfill.inspectMatches(candidates, rows, zone, now, completeRun,
                     focusedItems == null ? Set.of() : exactClassRows);
-            for (var binding : matches.bindings().entrySet()) {
+            for (var binding : inspected.bindings().entrySet()) {
                 if (focusedItems != null && !focusedItems.contains(binding.getKey())) continue;
                 var notice = current.get(binding.getKey());
                 if (notice == null) continue;
@@ -3690,8 +3705,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 current.put(id, find(database, "id", Long.toString(id)));
             }
             if (checkMisplaced) moveMisplacedCourseNotices(database, current.values(), checkedGroups, exactClassRows, zone, now, cutoff, dismissed, refs);
-            database.setTransactionSuccessful();
-        } finally { database.endTransaction(); }
+            return inspected;
+        });
         for (long id : dismissed) Reminders.dismiss(context, id);
         if (!refs.isEmpty()) { changed(); Reminders.deadlineEvidenceChanged(context); }
         return new NoticeBackfill(List.copyOf(refs), matches.unconfirmed());
@@ -3914,6 +3929,7 @@ final class InboxStore extends SQLiteOpenHelper {
 
     void delete(long id) {
         getWritableDatabase().delete("entries", "id = ?", new String[]{Long.toString(id)});
+        Reminders.dismiss(context, id);
         changed();
         Reminders.deadlineEvidenceChanged(context);
     }

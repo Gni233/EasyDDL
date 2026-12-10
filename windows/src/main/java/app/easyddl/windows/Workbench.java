@@ -1,5 +1,6 @@
 package app.easyddl.windows;
 
+import app.easyddl.core.ActionGuard;
 import app.easyddl.core.CustomAppearance;
 import app.easyddl.core.CampusLectures;
 import app.easyddl.core.UcasLecturePortal;
@@ -81,6 +82,8 @@ import app.easyddl.core.Timeline;
 import app.easyddl.core.Intake.Kind;
 import app.easyddl.core.Intake.Rule;
 import app.easyddl.core.Intake.Source;
+import app.easyddl.core.OnboardingState.Evidence;
+import app.easyddl.core.SpotlightGeometry.Rect;
 import app.easyddl.windows.ChaoxingConnect.Provider;
 import app.easyddl.windows.DesktopInbox.Channel;
 import app.easyddl.windows.DesktopInbox.Item;
@@ -151,10 +154,12 @@ import javax.swing.JComboBox;
 import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JLayeredPane;
 import javax.swing.JList;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
+import javax.swing.JPopupMenu;
 import javax.swing.JScrollPane;
 import javax.swing.JSplitPane;
 import javax.swing.Scrollable;
@@ -192,6 +197,8 @@ public final class Workbench {
     private final DesktopAppearance appearance;
     private final JFrame frame = new JFrame("EasyDDL");
     private final DesktopDeadlineCard desktopDeadlineCard;
+    private JPanel desktopCardPrompt;
+    private boolean recommendationTried;
     private JButton desktopCardToggle;
     private JCheckBox desktopCardPin;
     private JLabel desktopCardState;
@@ -203,8 +210,11 @@ public final class Workbench {
     private AgentSession agentSession;
     private int agentConfigurationRevision;
     private final JLabel status = label("", 12, MUTED, false);
-    private final JLabel nearestDeadline = label("", 13, MUTED, false);
-    private List<HomeworkDates.Date> visibleDeadlines = List.of();
+    private final JLabel nearestDeadline = label("", BODY_TEXT_SIZE, INK, false);
+    private List<DeadlinePresentation.Entry> deadlineEntries = List.of();
+    private long nearestDeadlineRef = -1;
+    private LocalDate selectedAxisDay;
+    private LocalDate nearestAxisDay;
     private final JTextArea summary = SettingsView.status("");
     private final JLabel learnedStatus = label("", 13, MUTED, false);
     private final JTextArea notificationState = SettingsView.status("系统通知已暂停");
@@ -227,11 +237,48 @@ public final class Workbench {
     private final JButton searchToggle = searchButton();
     private final JPanel inboxActions = row(PAPER, FlowLayout.RIGHT);
     private final JPanel recoveredActions = row(PAPER, FlowLayout.RIGHT);
+    private final Theme.RevealPanel actionFeedback = new Theme.RevealPanel() {
+        @Override protected void paintComponent(Graphics canvas) {
+            paintRounded(canvas, 0, 0, getWidth(), getHeight(), BUTTON_RADIUS + 2, PANEL, EDGE);
+            super.paintComponent(canvas);
+        }
+    };
+    private final Timer actionFeedbackTimer = new Timer(10_000, event -> hideActionFeedback());
+    private final ActionGuard actions = new ActionGuard();
+    private boolean intakeGuardAdopted;
+    private JScrollPane detailScroll;
+    private JPanel detailPane;
     private final FloatingNavigation navigation = new FloatingNavigation(this::openItems, this::draft, this::openSources);
+    private final OnboardingState onboarding;
+    private final WindowsLoginLaunch loginLaunch;
+    private boolean firstRun;
     private WorkbenchPages workspace;
+    private app.easyddl.core.OnboardingState guide;
+    private boolean guideReplay;
+    private boolean guideSuspended;
+    private JButton firstImportButton;
+    private JButton desktopCardPromptAdd;
+    private JPanel notificationPrompt;
+    private JButton notificationPromptButton;
+    private final Timer guideTimer = new Timer(900, event -> guideTick());
     private final JButton queryReturnButton = button(AgendaSelection.RETURN, false, event -> returnToAgenda());
     private final JButton checkAllButton = checkButton();
     private final JButton settingsButton = button("设置", false, event -> openSettings());
+    private final JButton headerMore = moreButton(event -> {
+        var anchor = (JButton) event.getSource();
+        headerMenu(checkAllButton.isEnabled(), choice -> checkAllSources(), choice -> openSettings())
+                .show(anchor, 0, anchor.getHeight() + 4);
+    });
+
+    static JPopupMenu headerMenu(boolean checkEnabled, java.awt.event.ActionListener checkAll,
+                                 java.awt.event.ActionListener settings) {
+        var menu = roundedMenu();
+        var check = menuAction("检查全部", checkAll);
+        check.setEnabled(checkEnabled);
+        menu.add(check);
+        menu.add(menuAction("设置", settings));
+        return menu;
+    }
     private final JPanel dateAxis = panel(PAPER);
     private final JPanel dateSlice = new JPanel(null);
     private final JPanel dateStrip = new JPanel(null) {
@@ -255,9 +302,13 @@ public final class Workbench {
     private boolean rapidDatePulse;
     private long datePulseStart;
     private final Timer datePulse = new Timer(15, event -> tickDatePulse());
+    private final Timer axisReveal = new Timer(15, event -> tickAxisReveal());
+    private int axisRevealFrom, axisRevealTo;
+    private long axisRevealStarted;
     private final java.util.Map<Long, DeadlineBasis> dates = new java.util.HashMap<>();
     private final Map<JComponent, List<Item>> axisDeadlineColors = new HashMap<>();
     private final List<DeadlineCaption> detailDeadlineColors = new ArrayList<>();
+    private final List<DateNode> axisNodes = new ArrayList<>();
     private Theme.DeadlineCard detailDeadlineCard;
     private long shownDetail = -1;
     private final java.util.Map<Long, ItemRules.Display> displays = new java.util.HashMap<>();
@@ -337,6 +388,10 @@ public final class Workbench {
     private Workbench(DesktopInbox inbox, ZoneId zone, DesktopAppearance appearance) {
         this.inbox = inbox;
         this.appearance = appearance;
+        this.onboarding = new OnboardingState(inbox.directory());
+        this.loginLaunch = WindowsLoginLaunch.current();
+        this.firstRun = onboarding.shouldShow(Files.exists(inbox.directory().resolve("inbox.properties")));
+        this.guide = new app.easyddl.core.OnboardingState(readGuideStep());
         this.model = new DesktopModel(inbox.directory());
         this.courseMedia = new CourseMediaPane(inbox.directory(), status::setText);
         this.applicationNotices = new WindowsApplicationNotices(inbox);
@@ -349,7 +404,8 @@ public final class Workbench {
         this.zone = zone;
         this.chaoxing = new ChaoxingConnect(zone);
         this.desktopDeadlineCard = new DesktopDeadlineCard(frame, inbox.directory(),
-                this::desktopCardEntries, this::openDesktopCardItem, this::updateDesktopCardSettings);
+                this::desktopCardEntries, this::openDesktopCardItem, this::openDesktopCardSubmission,
+                this::updateDesktopCardSettings);
         for (Channel channel : CHAT_SOURCES) chatSettings.put(channel, new ChatSettings(inbox.directory(), channel));
         refreshCourseOpenActions(System.currentTimeMillis());
         build();
@@ -370,6 +426,7 @@ public final class Workbench {
                 throw new java.io.UncheckedIOException(error);
             }
         }
+        boolean background = WindowsLoginLaunch.backgroundRequested(args);
         String appData = System.getenv("LOCALAPPDATA");
         Path defaultDirectory = appData == null ? Path.of(System.getProperty("user.home"), ".easyddl") : Path.of(appData, "EasyDdl");
         Path directory = Path.of(System.getProperty("easyddl.data", defaultDirectory.toString()));
@@ -385,7 +442,9 @@ public final class Workbench {
                 FileLock lock = channel.tryLock();
                 if (lock == null) {
                     channel.close();
-                    JOptionPane.showMessageDialog(null, "EasyDDL已在运行，请切换到原窗口。", "EasyDDL", JOptionPane.INFORMATION_MESSAGE);
+                    if (!background) {
+                        JOptionPane.showMessageDialog(null, "EasyDDL已在运行，请切换到原窗口。", "EasyDDL", JOptionPane.INFORMATION_MESSAGE);
+                    }
                     return;
                 }
                 ZoneId zone = ZoneId.systemDefault();
@@ -399,14 +458,15 @@ public final class Workbench {
                         } catch (IOException ignored) {}
                     }
                 });
-                app.show();
+                app.show(background);
             } catch (IOException failure) {
                 if (channel != null) {
                     try {
                         channel.close();
                     } catch (IOException ignored) {}
                 }
-                JOptionPane.showMessageDialog(null, "无法打开本机数据目录。\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
+                JOptionPane.showMessageDialog(null, "无法打开本机数据目录，文件可能被占用或不可写。\n数据目录："
+                        + directory + "\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
             }
         });
     }
@@ -453,11 +513,21 @@ public final class Workbench {
         return frame;
     }
 
-    void show() {
-        frame.setVisible(true);
-        SwingUtilities.invokeLater(frame::repaint);
+    void show() { show(false); }
+
+    void show(boolean background) {
+        Dimension size = frame.getSize();
+        Point location = frame.getLocation();
+        frame.pack();
+        frame.setSize(size);
+        frame.setLocation(location);
         desktopDeadlineCard.start();
         installTray();
+        frame.setVisible(WindowsLoginLaunch.shouldShowWindow(background, firstRun, tray != null) || inbox.recovery() != null);
+        if (firstRun && frame.isShowing()) SwingUtilities.invokeLater(this::enterGuide);
+        if (frame.isShowing()) SwingUtilities.invokeLater(this::maybeRecommendDesktopCard);
+        if (inbox.recovery() != null) SwingUtilities.invokeLater(this::showRecoveryNotice);
+        SwingUtilities.invokeLater(frame::repaint);
         reminderTimer.setInitialDelay(2500);
         reminderTimer.start();
         syncTimer.setInitialDelay(3500);
@@ -473,15 +543,54 @@ public final class Workbench {
         if (Files.isRegularFile(inbox.directory().resolve("notifications.enabled"))) startNotifications(false);
     }
 
+    private void showRecoveryNotice() {
+        var recovery = inbox.recovery();
+        if (recovery == null) return;
+        String problem = recovery.unreadable() ? "本机事项文件无法解析，已新建空列表。"
+                : recovery.skipped() > 0 ? inbox.items().isEmpty()
+                ? "有 " + recovery.skipped() + " 条事项无法读取，已新建空列表。"
+                : "有 " + recovery.skipped() + " 条事项无法读取，已跳过，其余事项正常显示。"
+                : "部分本机设置无法读取，已恢复默认值。";
+        status.setText("部分本机数据无法读取，原文件已保留。");
+        String backup = recovery.backup().toString();
+        int separator = Math.max(backup.lastIndexOf('\\'), backup.lastIndexOf('/'));
+        if (separator > 0) backup = backup.substring(0, separator + 1) + "\n" + backup.substring(separator + 1);
+        var message = new JTextArea(problem + "\n\n原文件已保留为：\n" + backup
+                + "\n\n数据目录：\n" + inbox.directory()
+                + "\n\n需要找回时可先备份该文件，再将 .corrupt 文件改回 inbox.properties 后重启。");
+        message.setEditable(false);
+        message.setOpaque(false);
+        message.setLineWrap(true);
+        message.setWrapStyleWord(false);
+        message.setFont(font(13, false));
+        message.setForeground(INK);
+        message.setColumns(48);
+        message.setBorder(null);
+        JOptionPane.showMessageDialog(frame, message, "EasyDDL 数据恢复", JOptionPane.WARNING_MESSAGE);
+    }
+
     private void build() {
         frame.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
         frame.addWindowListener(new WindowAdapter() {
             @Override public void windowClosing(WindowEvent event) {
-                if (desktopDeadlineCard.enabled()) {
-                    inlineAssignment.showing(false);
-                    if (tray != null) frame.setVisible(false);
-                    else frame.setExtendedState(frame.getExtendedState() | JFrame.ICONIFIED);
-                } else requestExit();
+                // An unfinished guide must never leave an invisible background process behind.
+                if (guideActive()) requestExit();
+                else if (tray != null) hideToTray();
+                else requestExit();
+            }
+        });
+        frame.addWindowFocusListener(new WindowAdapter() {
+            @Override public void windowLostFocus(WindowEvent event) {
+                // Dialogs, course login and system permission prompts pause the guide instead of
+                // stacking a second dim layer on top of them.
+                if (guideActive() && workspace != null) {
+                    guideSuspended = true;
+                    if (spotlight() != null) spotlight().pause();
+                }
+            }
+
+            @Override public void windowGainedFocus(WindowEvent event) {
+                if (guideActive()) SwingUtilities.invokeLater(Workbench.this::refreshGuide);
             }
         });
         frame.addWindowStateListener(event -> {
@@ -497,13 +606,308 @@ public final class Workbench {
         frame.setLocationRelativeTo(null);
         workspace = new WorkbenchPages(navigation, content());
         frame.setContentPane(workspace);
-        frame.getRootPane().registerKeyboardAction(event -> importText(), KeyStroke.getKeyStroke(KeyEvent.VK_V,
+        frame.getRootPane().registerKeyboardAction(event -> {
+            if (!guideActive()) importText();
+        }, KeyStroke.getKeyStroke(KeyEvent.VK_V,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
         frame.getRootPane().registerKeyboardAction(event -> {
+            if (guideActive()) return;
             showAgendaPage();
             if (workspace.is(WorkbenchPages.Page.AGENDA) && inboxActions.isShowing()) setSearchVisible(true);
         }, KeyStroke.getKeyStroke(KeyEvent.VK_F,
                 Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
+    }
+
+    private void hideToTray() {
+        inlineAssignment.showing(false);
+        frame.setVisible(false);
+        Path noticed = inbox.directory().resolve("background.noticed");
+        if (Files.exists(noticed)) return;
+        try {
+            Files.createFile(noticed);
+        } catch (IOException unavailable) {
+            // Keep the explanation useful now and retry the marker on the next close.
+        }
+        // One-time background hint belongs to the system tray, not the persistent Agenda status line.
+        trayNotice("EasyDDL 仍在运行", "关闭窗口后，卡片和提醒仍会按当前设置运行");
+    }
+
+    private boolean guideActive() { return firstRun || guideReplay; }
+
+    private Path guideStepPath() { return inbox.directory().resolve("onboarding.step"); }
+
+    private app.easyddl.core.OnboardingState.Step readGuideStep() {
+        try {
+            Path path = inbox.directory().resolve("onboarding.step");
+            if (Files.isRegularFile(path)) {
+                return app.easyddl.core.OnboardingState.parse(Files.readString(path),
+                        app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK);
+            }
+        } catch (IOException ignored) {
+            // A missing or unreadable step file simply restarts at the first thinking point.
+        }
+        return app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK;
+    }
+
+    private void persistGuideStep() {
+        try {
+            Files.createDirectories(inbox.directory());
+            Files.writeString(guideStepPath(), app.easyddl.core.OnboardingState.write(guide.step()));
+        } catch (IOException unavailable) {
+            status.setText("引导进度暂时无法保存，重启后可能从更早一步继续。");
+        }
+    }
+
+    /** Sample rows are deliberately not proof: the guide only advances on a real item. */
+    private List<Item> guideItems() {
+        return inbox.items().stream().filter(item -> !item.sample()).toList();
+    }
+
+    private Evidence guideEvidence() {
+        return new Evidence(!guideItems().isEmpty(), desktopDeadlineCard.enabled(),
+                notifications.running() && notificationAllowed);
+    }
+
+    private Spotlight spotlight() { return workspace == null ? null : workspace.spotlight(); }
+
+    private void enterGuide() {
+        if (!guideActive() || !frame.isShowing()) return;
+        guideSuspended = false;
+        try {
+            onboarding.markStarted();
+        } catch (IOException unavailable) {
+            status.setText("首次使用引导的进度暂时无法保存。");
+        }
+        if (!guideReplay) {
+            guide = new app.easyddl.core.OnboardingState(
+                    app.easyddl.core.OnboardingState.resume(readGuideStep(), guideEvidence()));
+        } else {
+            guide = new app.easyddl.core.OnboardingState(app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK);
+        }
+        appliedStep = null;
+        guideTimer.start();
+        applyGuideStep();
+    }
+
+    private app.easyddl.core.OnboardingState.Step appliedStep;
+    private boolean appliedReplay;
+
+    /** Idempotent refresh used by both the 900ms safety timer and window focus returns. */
+    private void refreshGuide() {
+        if (!guideActive() || workspace == null) return;
+        if (!frame.isActive() || guideBlockedByDialog() || !workspace.is(WorkbenchPages.Page.AGENDA)) {
+            guideSuspended = true;
+            if (spotlight() != null) spotlight().pause();
+            return;
+        }
+        guideSuspended = false;
+        if (!guideReplay) {
+            var next = app.easyddl.core.OnboardingState.resume(guide.step(), guideEvidence());
+            if (next != guide.step()) {
+                guide = new app.easyddl.core.OnboardingState(next);
+                persistGuideStep();
+            }
+        }
+        boolean stale = spotlight() == null || !spotlight().isVisible()
+                || appliedStep != guide.step() || appliedReplay != guideReplay;
+        if (stale) applyGuideStep();
+    }
+
+    private void guideTick() {
+        if (!guideActive()) {
+            guideTimer.stop();
+            return;
+        }
+        refreshGuide();
+    }
+
+    private void applyGuideStep() {
+        if (!guideActive() || !workspace.is(WorkbenchPages.Page.AGENDA)) return;
+        appliedStep = guide.step();
+        appliedReplay = guideReplay;
+        var summary = guideSummary();
+        var step = guide.step();
+        desktopCardPrompt.setVisible(step == app.easyddl.core.OnboardingState.Step.DESKTOP_CARD);
+        notificationPrompt.setVisible(step == app.easyddl.core.OnboardingState.Step.REMINDER);
+        if (step == app.easyddl.core.OnboardingState.Step.DESKTOP_CARD) {
+            desktopCardPrompt.revalidate();
+            desktopCardPrompt.repaint();
+        } else if (step == app.easyddl.core.OnboardingState.Step.REMINDER) {
+            notificationPrompt.revalidate();
+            notificationPrompt.repaint();
+        }
+        if (step == app.easyddl.core.OnboardingState.Step.DONE && !rows.isEmpty()) list.ensureIndexIsVisible(0);
+
+        var view = spotlight() != null && appliedStep != null
+                ? spotlight() : new Spotlight(new Spotlight.Callbacks() {
+            @Override public void back() {
+                guide.back();
+                persistGuideStep();
+                applyGuideStep();
+            }
+
+            @Override public void skip() { finishGuide(); }
+
+            @Override public void primary() {
+                if (guide.step() == app.easyddl.core.OnboardingState.Step.DONE) {
+                    finishGuide();
+                } else if (guideReplay || guide.advance(guideEvidence())) {
+                    if (guideReplay) guide.skip();
+                    persistGuideStep();
+                    applyGuideStep();
+                } else {
+                    status.setText("这一步还没有真实完成，可继续操作或跳过引导。");
+                }
+            }
+
+            @Override public void beforeTarget() { pauseGuide(); }
+        });
+        workspace.showSpotlight(view);
+
+        switch (step) {
+            case ADD_HOMEWORK -> view.stage("添加第一份作业",
+                    "点击高亮按钮，从课程平台添加第一份作业。",
+                    false, canContinue() ? "继续" : null,
+                    rectOf(firstImportButton != null && firstImportButton.isShowing() ? firstImportButton : list),
+                    this::activateFirstImport);
+            case DESKTOP_CARD -> view.stage("开启桌面卡片",
+                    "点击“添加”，关掉窗口后也能在桌面看到最近截止。",
+                    true, canContinue() ? "继续" : null,
+                    rectOf(desktopCardPromptAdd != null && desktopCardPromptAdd.isShowing() ? desktopCardPromptAdd : desktopCardPrompt),
+                    () -> {
+                        acceptDesktopCardRecommendation();
+                        SwingUtilities.invokeLater(this::refreshGuide);
+                    });
+            case REMINDER -> view.stage("设置系统提醒",
+                    "点击“开启系统提醒”，到点会弹系统通知。",
+                    true, canContinue() ? "继续" : null,
+                    rectOf(notificationPromptButton != null && notificationPromptButton.isShowing()
+                            ? notificationPromptButton : notificationPrompt),
+                    this::activateGuideReminders);
+            case DONE -> view.stage("最近截止",
+                    summary.completionText(),
+                    true, "完成",
+                    this::firstRowRect,
+                    this::finishGuide);
+        }
+    }
+
+    private boolean canContinue() {
+        if (guideReplay) return true;
+        return guideEvidence().satisfies(guide.step());
+    }
+
+    private void activateFirstImport() {
+        if (firstImportButton != null && firstImportButton.isShowing()) firstImportButton.doClick();
+        else status.setText("汇入入口暂不可见，可跳过引导，稍后从「汇入」添加。");
+        SwingUtilities.invokeLater(this::refreshGuide);
+    }
+
+    private void activateGuideReminders() {
+        if (notifications.running()) {
+            SwingUtilities.invokeLater(this::refreshGuide);
+            return;
+        }
+        startNotifications(true, true, feedback -> SwingUtilities.invokeLater(this::refreshGuide));
+    }
+
+    private void pauseGuide() {
+        guideSuspended = true;
+        if (spotlight() != null) spotlight().pause();
+    }
+
+    private boolean guideBlockedByDialog() {
+        for (Window window : Window.getWindows()) {
+            if (window instanceof java.awt.Dialog dialog && dialog.isShowing()) return true;
+        }
+        return false;
+    }
+
+    private java.util.function.Supplier<Rect> rectOf(Component component) {
+        return () -> {
+            if (component == null || !component.isShowing() || spotlight() == null) return null;
+            Point origin = SwingUtilities.convertPoint(component, 0, 0, spotlight());
+            return new Rect(origin.x, origin.y, component.getWidth(), component.getHeight());
+        };
+    }
+
+    private Rect firstRowRect() {
+        if (rows.isEmpty()) {
+            Component fallback = firstImportButton != null && firstImportButton.isShowing() ? firstImportButton : list;
+            return rectOf(fallback).get();
+        }
+        if (spotlight() == null) return null;
+        Rectangle cell = list.getCellBounds(0, 0);
+        if (cell == null) return null;
+        Point origin = SwingUtilities.convertPoint(list, cell.x, cell.y, spotlight());
+        return new Rect(origin.x, origin.y, cell.width, cell.height);
+    }
+
+    private app.easyddl.core.OnboardingState.Summary guideSummary() {
+        var items = guideItems();
+        long nearest = Long.MAX_VALUE;
+        for (Item item : items) {
+            if (!item.done() && item.due() != null && item.due() < nearest) nearest = item.due();
+        }
+        return app.easyddl.core.OnboardingState.summarize(items.size(),
+                nearest == Long.MAX_VALUE ? "" : date(nearest),
+                desktopDeadlineCard.enabled(), notifications.running() && notificationAllowed);
+    }
+
+    /**
+     * Writes the completion marker before leaving the guide. A failed write keeps the guide and
+     * never pretends the setup finished. Replaying from settings does not rewrite user data.
+     */
+    private void finishGuide() {
+        if (!onboarding.completed()) {
+            try {
+                onboarding.markComplete();
+            } catch (IOException failure) {
+                JOptionPane.showMessageDialog(frame, "无法保存首次使用设置，暂时不能继续。\n数据目录："
+                        + inbox.directory() + "\n" + failure.getMessage(), "EasyDDL", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+        }
+        firstRun = false;
+        guideReplay = false;
+        onboarding.clearStarted();
+        guideTimer.stop();
+        guideSuspended = false;
+        if (desktopCardPrompt != null) desktopCardPrompt.setVisible(false);
+        if (notificationPrompt != null) notificationPrompt.setVisible(false);
+        workspace.hideSpotlight();
+        showAgendaPage();
+        status.setText(inbox.items().isEmpty()
+                ? "已跳过引导 · 可随时在设置里重新查看"
+                : "首次使用设置已完成 · 可在设置里重新查看");
+    }
+
+    /** Reopens the guide from the start without clearing inboxes, drafts or settings. */
+    private void replayGuide() {
+        if (guideActive()) return;
+        if (settingsWindow != null && settingsWindow.isDisplayable()) settingsWindow.dispose();
+        guideReplay = true;
+        guide = new app.easyddl.core.OnboardingState(app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK);
+        appliedStep = null;
+        showAgendaPage();
+        SwingUtilities.invokeLater(this::enterGuide);
+    }
+
+    private JPanel notificationPrompt() {
+        var prompt = new JPanel(new BorderLayout(SPACING_MEDIUM, 0)) {
+            @Override protected void paintComponent(Graphics canvas) {
+                paintRounded(canvas, 0, 0, getWidth(), getHeight(), CARD_RADIUS, RAIL, EDGE);
+            }
+        };
+        prompt.setOpaque(false);
+        prompt.setBorder(BorderFactory.createEmptyBorder(7, 12, 7, 8));
+        prompt.add(label("开启系统提醒，到期时弹出通知", 13, INK, false), BorderLayout.CENTER);
+        var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, SPACING_SMALL, 0));
+        actions.setOpaque(false);
+        notificationPromptButton = button("开启系统提醒", true, event -> activateGuideReminders());
+        actions.add(notificationPromptButton);
+        prompt.add(actions, BorderLayout.EAST);
+        return prompt;
     }
 
     private void watchGitHubReturn(java.awt.Window window) {
@@ -536,6 +940,7 @@ public final class Workbench {
         if (workspace.is(page)) return;
         if (workspace.is(WorkbenchPages.Page.AGENDA)) {
             if (!inlineAssignment.confirmLeave()) return;
+            hideActionFeedback();
             inlineAssignment.showing(false);
         }
         agendaWheel.clear();
@@ -578,11 +983,16 @@ public final class Workbench {
         var services = view.group(SettingsView.Group.SERVICES);
         add(general, appearanceSettings(), SPACING_SMALL);
         add(general, desktopCardSettings(), SPACING_SMALL);
+        add(general, backgroundSettings(), SPACING_SMALL);
         var examples = settingsCard("示例数据");
         var demo = SettingsView.actions(SURFACE, FlowLayout.LEFT);
         demo.add(button("载入示例", false, event -> sample()));
         demo.add(button("清除示例", false, event -> clearSample()));
         add(examples, demo, 0);
+        add(examples, SettingsView.actions(SURFACE, FlowLayout.LEFT), 4);
+        var guideAgain = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+        guideAgain.add(quietButton("重新查看首次使用引导", event -> replayGuide()));
+        add(examples, guideAgain, 4);
         add(general, examples, SPACING_SMALL);
         if (tray == null) add(general, quietButton("退出 EasyDDL", event -> requestExit()), SPACING_SMALL);
         add(general, label("EasyDDL · Windows " + System.getProperty("easyddl.version", "开发版"), CAPTION_SIZE, MUTED, false), 0);
@@ -728,6 +1138,46 @@ public final class Workbench {
         }, "取消", "保存");
     }
 
+    private JPanel backgroundSettings() {
+        var card = settingsCard("后台运行");
+        var message = SettingsView.status("托盘可用时，关闭主窗后，卡片、提醒和同步按设置继续运行。");
+        var toggle = new JCheckBox("登录 Windows 后自动运行");
+        toggle.setOpaque(false);
+        toggle.setEnabled(loginLaunch.available());
+        if (!loginLaunch.available()) {
+            message.setText(message.getText() + "\n" + loginLaunch.unavailableReason());
+        } else {
+            try {
+                toggle.setSelected(loginLaunch.isEnabled());
+            } catch (IOException | InterruptedException failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                message.setText(message.getText() + "\n无法读取登录启动设置，请稍后重试。");
+            }
+        }
+        toggle.addActionListener(event -> {
+            boolean desired = toggle.isSelected();
+            try {
+                loginLaunch.setEnabled(desired);
+                message.setText("托盘可用时，关闭主窗后，卡片、提醒和同步按设置继续运行。\n"
+                        + (desired ? "已开启，登录后将在后台运行。" : "已关闭登录启动。"));
+            } catch (IOException | InterruptedException failure) {
+                if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
+                toggle.setSelected(!desired);
+                message.setText("登录启动设置未更新。");
+                String detail = failure.getMessage();
+                JOptionPane.showMessageDialog(settingsOwner(), "无法更新登录启动设置。"
+                                + (detail == null || detail.isBlank() ? "" : "\n" + detail),
+                        "EasyDDL", JOptionPane.ERROR_MESSAGE);
+            }
+            message.revalidate();
+        });
+        var controls = SettingsView.actions(SURFACE, FlowLayout.LEFT);
+        controls.add(toggle);
+        add(card, controls, 0);
+        add(card, message, 0);
+        return card;
+    }
+
     private JPanel desktopCardSettings() {
         var card = settingsCard(DesktopDeadlineCard.TITLE);
         var controls = SettingsView.actions(SURFACE, FlowLayout.LEFT);
@@ -751,9 +1201,88 @@ public final class Workbench {
         desktopCardToggle.setText(enabled ? "关闭卡片" : "添加到桌面");
         desktopCardPin.setSelected(desktopDeadlineCard.pin());
         desktopCardPin.setEnabled(enabled);
+        if (enabled && desktopCardPrompt != null) desktopCardPrompt.setVisible(false);
         String message = desktopDeadlineCard.message();
         desktopCardState.setText(message);
         desktopCardState.setVisible(!message.isEmpty());
+    }
+
+    private JPanel desktopCardPrompt() {
+        var prompt = new JPanel(new BorderLayout(SPACING_MEDIUM, 0)) {
+            @Override protected void paintComponent(Graphics canvas) {
+                paintRounded(canvas, 0, 0, getWidth(), getHeight(), CARD_RADIUS, RAIL, EDGE);
+            }
+        };
+        prompt.setOpaque(false);
+        prompt.setBorder(BorderFactory.createEmptyBorder(7, 12, 7, 8));
+        prompt.add(label("添加到桌面，关闭窗口也能看到", 13, INK, false), BorderLayout.CENTER);
+        var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, SPACING_SMALL, 0));
+        actions.setOpaque(false);
+        desktopCardPromptAdd = button("添加", true, event -> acceptDesktopCardRecommendation());
+        actions.add(desktopCardPromptAdd);
+        actions.add(quietButton("暂不", event -> dismissDesktopCardRecommendation()));
+        prompt.add(actions, BorderLayout.EAST);
+        return prompt;
+    }
+
+    private void maybeRecommendDesktopCard() {
+        if (recommendationTried || desktopCardPrompt == null || firstRun || !frame.isVisible()
+                || !desktopDeadlineCard.recommendationDue()) return;
+        var rows = desktopCardEntries();
+        if (!desktopDeadlineCard.shouldRecommend(firstRun, workspace.is(WorkbenchPages.Page.AGENDA), rows)) return;
+        recommendationTried = true;
+        if (!desktopDeadlineCard.claimRecommendation()) {
+            status.setText("无法保存桌面卡片推荐状态。");
+            return;
+        }
+        desktopCardPrompt.setVisible(true);
+        desktopCardPrompt.revalidate();
+        desktopCardPrompt.repaint();
+    }
+
+    private void acceptDesktopCardRecommendation() {
+        boolean saved = desktopDeadlineCard.acceptRecommendation();
+        desktopCardPrompt.setVisible(false);
+        updateDesktopCardSettings();
+        status.setText(saved ? "已添加到桌面。" : "桌面卡片已临时开启，但无法保存设置。");
+    }
+
+    private void dismissDesktopCardRecommendation() {
+        boolean saved = desktopDeadlineCard.declineRecommendation();
+        desktopCardPrompt.setVisible(false);
+        updateDesktopCardSettings();
+        if (!saved) status.setText("无法保存桌面卡片设置。");
+    }
+
+    /** Card arrow: open the same submission route as the detail primary action, else fall back to details. */
+    private void openDesktopCardSubmission(AgendaSelection.Ref ref) {
+        var item = ref == null ? null : inbox.rememberedItem(ref);
+        if (item == null) {
+            openDesktopCardItem(ref);
+            status.setText("这条事项已移除或发生变化，已重新打开事项页。");
+            return;
+        }
+        if (!DesktopDeadlineCard.submissionAvailable(true, item.done(), item.submitted(),
+                item.general().status().sourceClosed(), item.link())) {
+            openDesktopCardItem(ref);
+            status.setText(item.done() || item.submitted() || item.general().status().sourceClosed()
+                    ? "这条事项已处理或关闭，已打开详情。"
+                    : "这条事项没有可用的提交入口，已打开详情。");
+            return;
+        }
+        openDesktopCardItem(ref);
+        var current = inbox.item(item.id());
+        if (current == null) {
+            status.setText("这条事项已更新或移除，已在详情中重新读取。");
+            return;
+        }
+        if (!DesktopDeadlineCard.submissionAvailable(true, current.done(), current.submitted(),
+                current.general().status().sourceClosed(), current.link())) {
+            status.setText("这条事项已更新，没有可用的提交入口，已在详情中显示。");
+            return;
+        }
+        if (selected != current.id()) return;
+        openItemLink(current);
     }
 
     private void showModelUsage(Window owner) {
@@ -834,6 +1363,20 @@ public final class Workbench {
         return SettingsView.card(title);
     }
 
+    /** Keep search, check-all and settings reachable when the window is too narrow for the full header. */
+    private void fitHeaderActions(Container top) {
+        if (top.getWidth() <= 0) return;
+        int expanded = searchToggle.getPreferredSize().width + checkAllButton.getPreferredSize().width
+                + settingsButton.getPreferredSize().width + 56;
+        boolean compact = top.getWidth() < expanded + 700;
+        if (headerMore.isVisible() == compact) return;
+        headerMore.setVisible(compact);
+        checkAllButton.setVisible(!compact);
+        settingsButton.setVisible(!compact);
+        top.revalidate();
+        top.repaint();
+    }
+
     private JPanel content() {
         var style = Theme.style();
         JPanel page = panel(PAPER);
@@ -854,10 +1397,22 @@ public final class Workbench {
         nearestDeadline.setVisible(false);
         add(context, nearestDeadline, 0);
         status.setVisible(!status.getText().isBlank());
-        status.addPropertyChangeListener("text", event -> status.setVisible(!status.getText().isBlank()));
+        status.addPropertyChangeListener("text", event -> {
+            // A stale urgent/success tint must not leak onto an unrelated later status line.
+            var previous = status.getForeground();
+            if (previous != null && (previous.equals(GREEN) || previous.equals(urgentText))) {
+                status.setForeground(MUTED);
+            }
+            status.setVisible(!status.getText().isBlank());
+        });
         add(context, status, 0);
         top.add(context, BorderLayout.CENTER);
         JPanel actions = inboxActions;
+        // Header actions rest on the paper surface; only their hover/press/focus feedback lifts them.
+        for (var action : List.of(searchToggle, checkAllButton, settingsButton, headerMore)) action.setBackground(PAPER);
+        checkAllButton.putClientProperty("quietBorder", Boolean.TRUE);
+        settingsButton.putClientProperty("quietBorder", Boolean.TRUE);
+        headerMore.putClientProperty("quietBorder", Boolean.TRUE);
         search.setVisible(false);
         actions.add(search);
         actions.add(searchToggle);
@@ -867,6 +1422,13 @@ public final class Workbench {
         actions.add(queryReturnButton);
         actions.add(checkAllButton);
         actions.add(settingsButton);
+        headerMore.setVisible(false);
+        headerMore.setToolTipText("检查全部与设置");
+        headerMore.getAccessibleContext().setAccessibleName("更多操作");
+        actions.add(headerMore);
+        top.addComponentListener(new ComponentAdapter() {
+            @Override public void componentResized(ComponentEvent event) { fitHeaderActions(top); }
+        });
         recoveredActions.add(label(AgendaSelection.RECOVERED, 15, INK, true));
         recoveredActions.add(button("返回", false, event -> restoreAgendaPosition()));
         recoveredActions.setVisible(false);
@@ -875,6 +1437,18 @@ public final class Workbench {
         commands.add(recoveredActions);
         top.add(commands, BorderLayout.EAST);
         add(header, top, 6);
+        desktopCardPrompt = desktopCardPrompt();
+        desktopCardPrompt.setVisible(false);
+        add(header, desktopCardPrompt, SPACING_SMALL);
+        notificationPrompt = notificationPrompt();
+        notificationPrompt.setVisible(false);
+        add(header, notificationPrompt, SPACING_SMALL);
+        actionFeedback.setLayout(new FlowLayout(FlowLayout.LEFT, SPACING_SMALL, 0));
+        actionFeedback.setOpaque(false);
+        actionFeedback.setBorder(BorderFactory.createEmptyBorder(0, SPACING_MEDIUM, 0, 6));
+        actionFeedback.getAccessibleContext().setAccessibleName("撤销提示");
+        actionFeedback.setVisible(false);
+        actionFeedbackTimer.setRepeats(false);
         search.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent event) { changed(); }
             @Override public void removeUpdate(DocumentEvent event) { changed(); }
@@ -910,6 +1484,7 @@ public final class Workbench {
         dateScroll.getHorizontalScrollBar().setUnitIncrement(DateCell.WIDTH);
         dateScroll.getVerticalScrollBar().setUnitIncrement(DateCell.ROW);
         styleScrollPane(dateScroll);
+        installAxisKeys();
         installWheelNavigation(dateScroll, true, this::todayOffset, this::dateArrived, agendaWheel);
         frame.addComponentListener(new ComponentAdapter() {
             @Override public void componentResized(ComponentEvent event) { resizeTimeline(); }
@@ -961,7 +1536,8 @@ public final class Workbench {
                 selected = next;
                 if (item != null) rememberOpened(item.id());
                 detail();
-                dateStrip.repaint();
+                syncAxisFocus();
+                if (item != null) revealTimelineDay(axisDay(item.id()));
             }
         });
         var rowPointer = new MouseAdapter() {
@@ -990,7 +1566,10 @@ public final class Workbench {
         };
         list.addMouseListener(rowPointer);
         list.addMouseMotionListener(rowPointer);
+        installListKeys();
         JScrollPane detailScroll = scroll(details);
+        this.detailScroll = detailScroll;
+        installDetailKeys(detailScroll);
         installWheelNavigation(detailScroll, agendaWheel);
         detailScroll.setBorder(null);
         detailScroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
@@ -1014,8 +1593,27 @@ public final class Workbench {
         timeline.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         assignmentSummary = new AssignmentSummaryPane(detailScroll);
         inlineAssignment = new InlineAssignmentPane(assignmentSummary, inbox.directory(), zone, text -> status.setText(text.isEmpty() ? " " : text));
+        // The undo bar floats inside the detail column, above the dock, and never pushes the list.
+        var detailShell = new JLayeredPane() {
+            @Override public void doLayout() {
+                inlineAssignment.setBounds(0, 0, getWidth(), getHeight());
+                if (actionFeedback.isVisible()) {
+                    actionFeedback.setBounds(AgendaLayout.feedbackBounds(getWidth(), getHeight(),
+                            actionFeedback.getPreferredSize().width));
+                }
+            }
+
+            @Override public Dimension getPreferredSize() { return inlineAssignment.getPreferredSize(); }
+            @Override public Dimension getMinimumSize() { return inlineAssignment.getMinimumSize(); }
+        };
+        detailShell.setLayout(null);
+        detailShell.setOpaque(true);
+        detailShell.setBackground(SURFACE);
+        detailShell.add(inlineAssignment, JLayeredPane.DEFAULT_LAYER);
+        detailShell.add(actionFeedback, JLayeredPane.PALETTE_LAYER);
+        detailShell.setComponentZOrder(actionFeedback, 0);
         JSplitPane split = new JSplitPane(style.stacked() ? JSplitPane.VERTICAL_SPLIT : JSplitPane.HORIZONTAL_SPLIT,
-                style.listFirst() ? timeline : inlineAssignment, style.listFirst() ? inlineAssignment : timeline);
+                style.listFirst() ? timeline : detailShell, style.listFirst() ? detailShell : timeline);
         split.setName("agenda-panes");
         split.setUI(new BasicSplitPaneUI() {
             @Override public BasicSplitPaneDivider createDefaultDivider() {
@@ -1028,11 +1626,12 @@ public final class Workbench {
         split.setDividerSize(style.gap(SPACING_SMALL));
         timeline.setMinimumSize(new Dimension(156, 65));
         inlineAssignment.setMinimumSize(new Dimension(320, 100));
+        detailShell.setMinimumSize(new Dimension(320, 100));
         double ratio = style.listShare() / 100.0;
         if (!style.listFirst()) ratio = 1 - ratio;
         if (style.panes().equals(InterfaceStyle.DEFAULT.panes()) && style.listShare() == InterfaceStyle.DEFAULT.listShare()) {
             split.setResizeWeight(.33);
-            split.setDividerLocation(284);
+            split.setDividerLocation(AgendaLayout.DEFAULT_DIVIDER);
         } else {
             split.setResizeWeight(ratio);
             double initial = ratio;
@@ -1043,8 +1642,29 @@ public final class Workbench {
                 }
             });
         }
-        page.add(split);
+        page.add(new AgendaWorkspace(split));
         return page;
+    }
+
+    /** Keeps the agenda panes readable instead of stretching them across an ultra-wide window. */
+    private static final class AgendaWorkspace extends JPanel {
+        private final JComponent content;
+
+        AgendaWorkspace(JComponent content) {
+            super(null);
+            this.content = content;
+            setOpaque(true);
+            setBackground(PAPER);
+            add(content);
+        }
+
+        @Override public void doLayout() {
+            int width = AgendaLayout.workspaceWidth(getWidth());
+            content.setBounds(AgendaLayout.centeredInset(getWidth()), 0, width, getHeight());
+        }
+
+        @Override public Dimension getPreferredSize() { return content.getPreferredSize(); }
+        @Override public Dimension getMinimumSize() { return content.getMinimumSize(); }
     }
 
     private void render(long preferred) {
@@ -1065,7 +1685,12 @@ public final class Workbench {
                 .sorted(java.util.Comparator.comparing((Item item) -> display(item).priority())
                         .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
                         .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))).toList();
-        visibleDeadlines = pending.stream().filter(item -> !item.submitted()).map(this::displayedDeadline)
+        deadlineEntries = pending.stream().filter(item -> !item.submitted())
+                .map(item -> {
+                    var deadline = displayedDeadline(item);
+                    return deadline == null ? null
+                            : new DeadlinePresentation.Entry(inbox.itemRef(item.id()), deadline);
+                })
                 .filter(java.util.Objects::nonNull).toList();
         refreshNearestDeadline(now);
         renderDates(pending, filtered.stream().filter(Item::done).toList());
@@ -1089,6 +1714,7 @@ public final class Workbench {
         if (reviewing == null && !outsideSelectedDay) axisSelected = -1;
         if (reviewing != null || outsideSelectedDay) {
             list.setSelectedIndex(index);
+            revealRow(index);
             selected = wanted;
         } else if (filtered.stream().anyMatch(item -> item.done() && item.id() == preferred)) {
             list.clearSelection();
@@ -1098,17 +1724,141 @@ public final class Workbench {
         } else {
             index = Math.max(0, index);
             list.setSelectedIndex(index);
-            list.ensureIndexIsVisible(index);
+            revealRow(index);
             selected = visible.get(index).id();
         }
         rendering = false;
+        syncAxisFocus();
         renderUpdateCount();
         renderQueryReturn();
         summary.setText(describe(inbox.rule(), false));
         stopChatButton.setVisible(!inbox.rule().chatAdditions().isEmpty());
         detail();
         desktopDeadlineCard.refresh();
+        maybeRecommendDesktopCard();
         for (var refresh : List.copyOf(itemAnswerUpdates)) refresh.run();
+    }
+
+    /**
+     * Reveals an auto-selected row inside the part of the viewport that the floating dock does not
+     * cover. A row already clear of the dock keeps the user's current scroll position.
+     */
+    private void revealRow(int index) {
+        if (index < 0) return;
+        var viewport = list.getParent() instanceof javax.swing.JViewport candidate ? candidate : null;
+        var row = list.getCellBounds(index, index);
+        var extent = viewport == null ? null : viewport.getExtentSize();
+        if (viewport == null || row == null || extent.width <= 0 || extent.height <= 0) {
+            list.ensureIndexIsVisible(index);
+            return;
+        }
+        var safe = viewport.getViewRect();
+        int covered = listDockCoverage(viewport);
+        if (covered > 0) safe.height = Math.max(1, safe.height - covered - AgendaLayout.NAV_DOCK_GAP);
+        int delta = AgendaLayout.scrollDeltaToClear(row, safe);
+        if (delta == 0) return;
+        int maximum = Math.max(0, viewport.getViewSize().height - extent.height);
+        int y = Math.max(0, Math.min(maximum, viewport.getViewPosition().y + delta));
+        if (y != viewport.getViewPosition().y) {
+            viewport.setViewPosition(new Point(viewport.getViewPosition().x, y));
+        }
+    }
+
+    /**
+     * Keyboard continuity for the agenda: arrows move the list selection, Enter enters the reading
+     * column, and Esc returns to the same row. Enter never activates an action by itself, so a
+     * keyboard user can read before choosing what to do.
+     */
+    private void installListKeys() {
+        int when = JComponent.WHEN_FOCUSED;
+        list.getInputMap(when).put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "open-reading-column");
+        list.getActionMap().put("open-reading-column", new javax.swing.AbstractAction() {
+            @Override public void actionPerformed(java.awt.event.ActionEvent event) {
+                if (list.getSelectedValue() == null) return;
+                focusDetail();
+            }
+        });
+    }
+
+    private void installDetailKeys(JScrollPane pane) {
+        pane.getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
+                .put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "back-to-list");
+        pane.getActionMap().put("back-to-list", new javax.swing.AbstractAction() {
+            @Override public void actionPerformed(java.awt.event.ActionEvent event) { returnToList(); }
+        });
+    }
+
+    /** Moves focus to the first real control in the detail column, keeping its scroll position. */
+    private void focusDetail() {
+        var control = firstControl(details);
+        if (control != null && control.requestFocusInWindow()) return;
+        if (detailScroll != null) {
+            detailScroll.setFocusable(true);
+            detailScroll.requestFocusInWindow();
+        }
+    }
+
+    private static JComponent firstControl(Container root) {
+        for (Component child : root.getComponents()) {
+            if (child instanceof JButton button && button.isEnabled() && button.isShowing()) return button;
+            if (child instanceof Container container) {
+                var nested = firstControl(container);
+                if (nested != null) return nested;
+            }
+        }
+        return null;
+    }
+
+    private void returnToList() {
+        int index = list.getSelectedIndex();
+        list.requestFocusInWindow();
+        if (index >= 0) {
+            list.ensureIndexIsVisible(index);
+            revealRow(index);
+        }
+    }
+
+    /** Left/right walk the date axis in reading order; Home is the existing Alt+Home "today". */
+    private void installAxisKeys() {
+        int when = JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT;
+        dateScroll.registerKeyboardAction(event -> stepAxisFocus(-1),
+                KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0), when);
+        dateScroll.registerKeyboardAction(event -> stepAxisFocus(1),
+                KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0), when);
+    }
+
+    private void stepAxisFocus(int direction) {
+        if (axisNodes.isEmpty()) return;
+        var focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        int index = -1;
+        if (focus instanceof DateNode node) index = axisNodes.indexOf(node);
+        else if (focus != null) {
+            for (int i = 0; i < axisNodes.size(); i++) {
+                if (SwingUtilities.isDescendingFrom(focus, axisNodes.get(i))) { index = i; break; }
+            }
+        }
+        int next = AgendaKeyboard.axisStep(index, axisNodes.size(), direction);
+        if (next < 0 || next >= axisNodes.size()) return;
+        axisNodes.get(next).requestFocusInWindow();
+    }
+
+    private void focusAxisDay(LocalDate day) {
+        if (day == null) return;
+        for (var node : axisNodes) {
+            if (node.day.date().equals(day) && node.requestFocusInWindow()) return;
+        }
+    }
+
+    /** Actual painted dock area where it crosses the list viewport; zero when they do not meet. */
+    private int listDockCoverage(javax.swing.JViewport viewport) {
+        if (!list.isShowing() || !navigation.isShowing()) return 0;
+        var area = navigation.surfaceArea();
+        if (area == null || area.isEmpty()) return 0;
+        var origin = SwingUtilities.convertPoint(navigation, 0, 0, viewport);
+        area.translate(origin.x, origin.y);
+        area.grow(2, 2);
+        var visible = new Rectangle(0, 0, viewport.getWidth(), viewport.getHeight());
+        return Math.min(AgendaLayout.dockOcclusion(visible, area), WorkbenchPages.SCROLL_CLEARANCE);
     }
 
     private List<WidgetAgenda.Row> desktopCardEntries() {
@@ -1143,7 +1893,8 @@ public final class Workbench {
 
     private boolean showRecovered(List<AgendaSelection.Ref> refs) {
         var selection = new AgendaSelection(refs);
-        if (selection.targets(inbox::rememberedItem, Item::id).isEmpty()) return false;
+        var targets = selection.targets(inbox::rememberedItem, Item::id);
+        if (targets.isEmpty()) return false;
         var previous = recoveredView != null ? recoveredView.previous() : updateReview == null ? agendaPosition() : updateReview.previous();
         updateReview = null;
         recoveredView = new RecoveredView(selection, previous);
@@ -1152,6 +1903,9 @@ public final class Workbench {
         previousDays = List.of();
         showAgendaPage();
         render(-1);
+        var spans = targets.stream().map(item -> new TimelineFocus.Span(item.id(), point(item).day())).toList();
+        var reveal = TimelineFocus.dayFor(spans, targets.getFirst().id());
+        SwingUtilities.invokeLater(() -> revealTimelineDay(reveal));
         return true;
     }
 
@@ -1421,9 +2175,27 @@ public final class Workbench {
     }
 
     private void refreshNearestDeadline(long now) {
-        String summary = DeadlinePresentation.nearest(visibleDeadlines.stream(), now, zone);
-        nearestDeadline.setText(summary);
-        nearestDeadline.setVisible(!summary.isEmpty());
+        var nearest = DeadlinePresentation.nearestItem(deadlineEntries.stream(), now, zone);
+        nearestDeadline.setText(nearest == null ? "" : nearest.summary());
+        nearestDeadline.setVisible(nearest != null);
+        long ref = nearest == null ? -1 : nearest.ref().id();
+        if (ref == nearestDeadlineRef) return;
+        nearestDeadlineRef = ref;
+        nearestAxisDay = axisDay(ref);
+        if (dateStrip != null) dateStrip.repaint();
+    }
+
+    /** Keeps the axis emphasis tied to item ids even when the list reorders around them. */
+    private void syncAxisFocus() {
+        selectedAxisDay = axisDay(selected);
+        nearestAxisDay = axisDay(nearestDeadlineRef);
+        if (dateStrip != null) dateStrip.repaint();
+    }
+
+    private LocalDate axisDay(long id) {
+        if (id <= 0) return null;
+        var item = inbox.item(id);
+        return item == null ? null : point(item).day();
     }
 
     private static boolean dateUnconfirmed(Item item) { return item.attention() && item.correctedDeadline() == null; }
@@ -1474,11 +2246,18 @@ public final class Workbench {
         for (Item item : items) {
             state = state.prominentWith(deadlineStatus(item, point(item), now));
         }
-        if (component instanceof DeadlineCaption caption) caption.color(state);
+        boolean historical = items.stream().allMatch(this::historical);
+        if (component instanceof DeadlineCaption caption) caption.color(state, historical);
         if (component instanceof DateNode date) {
             date.tone = state;
+            date.historical = historical;
             date.repaint();
         }
+    }
+
+    /** Completed, submitted and source-closed items keep quiet marks even after their due time. */
+    private boolean historical(Item item) {
+        return item.done() || item.submitted() || item.general().status().sourceClosed();
     }
 
     private void setAxisDeadlineColor(JComponent control, List<Item> items) {
@@ -1487,7 +2266,8 @@ public final class Workbench {
     }
 
     private JLabel detailDeadlineCaption(String text, int size, boolean bold, Item item) {
-        var caption = new DeadlineCaption(text, size, bold, deadlineStatus(item, point(item), System.currentTimeMillis()));
+        var caption = new DeadlineCaption(text, size, bold,
+                deadlineStatus(item, point(item), System.currentTimeMillis()), historical(item));
         detailDeadlineColors.add(caption);
         return caption;
     }
@@ -1498,7 +2278,8 @@ public final class Workbench {
         var shown = inbox.item(selected);
         if (shown != null) {
             var state = deadlineStatus(shown, point(shown), now);
-            detailDeadlineColors.forEach(label -> label.color(state));
+            boolean historical = historical(shown);
+            detailDeadlineColors.forEach(label -> label.color(state, historical));
             if (detailDeadlineCard != null) refreshDeadlineCard(shown, now, state);
         }
         list.repaint();
@@ -1507,8 +2288,9 @@ public final class Workbench {
     private void refreshDeadlineCard(Item item, long now, Timeline.DeadlineStatus state) {
         var date = displayedDeadline(item);
         if (date == null) return;
-        detailDeadlineCard.refresh(DeadlinePresentation.card(date, now, zone,
-                state == Timeline.DeadlineStatus.URGENT), state);
+        var card = DeadlinePresentation.card(date, now, zone, state == Timeline.DeadlineStatus.URGENT);
+        if (date.time() == null) card = new DeadlinePresentation.Card(card.time() + " · " + Timeline.TIME_PENDING, "");
+        detailDeadlineCard.refresh(card, state, historical(item));
     }
 
     private JComponent knownDeadline(Item item, String caption, boolean original) {
@@ -1579,6 +2361,7 @@ public final class Workbench {
         Integer previousAxis = axisPosition();
         var previousLayout = dateLayout;
         todayNode = null;
+        axisNodes.clear();
         axisDeadlineColors.clear();
         dateStrip.removeAll();
         dateTail = null;
@@ -1600,9 +2383,10 @@ public final class Workbench {
                 Timeline.Day day = slot.day();
                 int gap = slot.left() - end;
                 if (gap > 0) addAxisView(new DateGap(axisY), end, 0, gap, height);
-                addAxisView(new DateCell(slot, today, branches.getOrDefault(day.date(), List.of()),
-                                completed.getOrDefault(day.date(), List.of()), axisY),
-                        slot.left(), 0, DateCell.WIDTH, height);
+                var cell = new DateCell(slot, today, branches.getOrDefault(day.date(), List.of()),
+                        completed.getOrDefault(day.date(), List.of()), axisY);
+                addAxisView(cell, slot.left(), 0, DateCell.WIDTH, height);
+                axisNodes.add(cell.node);
                 end = slot.left() + DateCell.WIDTH;
             }
             dateLayout = layout;
@@ -1764,8 +2548,55 @@ public final class Workbench {
         var viewport = (javax.swing.JViewport) list.getParent();
         var position = viewport.getViewPosition();
         axisSelected = item.id();
+        var day = point(item).day();
         openDetails(item.id());
         restoreViewport(viewport, position);
+        // Reveal only after the rebuilt axis has settled, and only for a day that still has a slot.
+        SwingUtilities.invokeLater(() -> revealTimelineDay(day));
+    }
+
+    /** Pans to a stable day without inventing a position when the day is absent from the axis. */
+    private void revealTimelineDay(LocalDate day) {
+        if (day == null || dateLayout == null || dateScroll == null) return;
+        Timeline.Slot target = null;
+        for (var slot : dateLayout.slots()) {
+            if (slot.day().date().equals(day)) {
+                target = slot;
+                break;
+            }
+        }
+        if (target == null) return;
+        var viewport = dateScroll.getViewport();
+        int width = viewport.getWidth();
+        if (width <= 0) return;
+        int left = target.left();
+        int right = left + DateCell.WIDTH;
+        int position = viewport.getViewPosition().x;
+        int margin = Math.max(8, DateCell.WIDTH / 2);
+        if (left >= position + margin && right <= position + width - margin) return;
+        var bar = dateScroll.getHorizontalScrollBar();
+        int maximum = Math.max(0, bar.getMaximum() - bar.getVisibleAmount());
+        int destination = Math.max(0, Math.min(maximum, left + DateCell.WIDTH / 2 - width / 2));
+        axisReveal.stop();
+        if (!motionEnabled()) {
+            bar.setValue(destination);
+            return;
+        }
+        axisRevealFrom = position;
+        axisRevealTo = destination;
+        axisRevealStarted = System.nanoTime();
+        axisReveal.start();
+    }
+
+    private void tickAxisReveal() {
+        if (dateScroll == null || !dateScroll.isShowing()) {
+            axisReveal.stop();
+            return;
+        }
+        float elapsed = Math.min(1f, (System.nanoTime() - axisRevealStarted) / (float) (MOTION_MILLIS * 1_000_000L));
+        int value = axisRevealFrom + Math.round((axisRevealTo - axisRevealFrom) * (float) revealProgress(elapsed));
+        dateScroll.getHorizontalScrollBar().setValue(value);
+        if (elapsed >= 1f) axisReveal.stop();
     }
 
     private void rememberOpened(long id) {
@@ -1803,10 +2634,24 @@ public final class Workbench {
         control.setSelected(active);
     }
 
+    /**
+     * Deadline colour hierarchy: open urgent/overdue stays red; the nearest future item keeps
+     * OCHRE even while selected (selection is carried by the row surface); other selected rows use
+     * INK; every remaining row follows BODY.
+     */
+    private Color listTimeColor(Item item, boolean selected, Timeline.DeadlineStatus status, boolean historical) {
+        if (status == Timeline.DeadlineStatus.URGENT
+                || status == Timeline.DeadlineStatus.PAST && !historical) return Theme.urgentText;
+        if (item.id() == nearestDeadlineRef) return OCHRE;
+        if (selected) return INK;
+        return BODY;
+    }
+
     private JPanel entryRow(Item item, boolean on, boolean hovered, boolean focus, boolean showWaitingSection) {
         var marker = point(item);
         long now = System.currentTimeMillis();
         var stateColor = deadlineStatus(item, marker, now);
+        boolean historical = historical(item);
         boolean compact = list.getWidth() > 0 && list.getWidth() < 222;
         JPanel row = new JPanel(new BorderLayout(SPACING_MEDIUM, 0)) {
             @Override protected void paintComponent(Graphics canvas) {
@@ -1832,18 +2677,21 @@ public final class Workbench {
         String fullTitle = title(item);
         String change = item.amended() ? "已改期" : item.general().status().label;
         String state = dateUnconfirmed(item) ? "待确认" : change;
-        if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, 11, MUTED, true), 0);
-        add(meta, label(fullTitle, SECTION_SIZE, on ? INK : BODY, on), 2);
+        if (showWaitingSection) add(meta, label(Timeline.WAITING_FOR_DATE, SUPPORTING_TEXT_SIZE, MUTED, true), 0);
+        add(meta, ellipsisLabel(fullTitle, ITEM_TITLE_SIZE, on ? INK : BODY, true), 2);
         var deadline = displayedDeadline(item);
         if (deadline != null) {
             var timing = DeadlinePresentation.row(deadline, now, zone, stateColor == Timeline.DeadlineStatus.URGENT);
+            String timeText = deadline.approximate() && !timing.time().startsWith("约") ? "约 " + timing.time() : timing.time();
+            String noteText = deadline.time() == null ? Timeline.TIME_PENDING : timing.note();
             String support = withCourseOpenAction(item, state);
             if (item.sample()) support = support.isEmpty() ? "示例" : support + " · 示例";
-            String timingText = timing.note().isBlank() ? timing.time() : timing.time() + " · " + timing.note();
+            String timingText = noteText.isBlank() ? timeText : timeText + " · " + noteText;
             row.setToolTipText("事项 " + fullTitle + " · " + timingText + (support.isEmpty() ? "" : " · " + support));
+            Color timeColor = listTimeColor(item, on, stateColor, historical);
             if (compact) {
-                var caption = new DeadlineCaption(timingText, CAPTION_SIZE, false, stateColor);
-                if (stateColor == Timeline.DeadlineStatus.URGENT) caption.setForeground(urgentText);
+                var caption = new DeadlineCaption(timingText, CAPTION_SIZE, false, stateColor, historical);
+                caption.setForeground(timeColor);
                 add(meta, caption, 0);
                 row.add(meta);
                 return row;
@@ -1851,10 +2699,10 @@ public final class Workbench {
             if (!support.isEmpty()) add(meta, label(support, CAPTION_SIZE, MUTED, false), 0);
             var stamp = column(PAPER);
             stamp.setOpaque(false);
-            var time = new DeadlineCaption(timing.time(), SECTION_SIZE, true, stateColor);
-            time.setForeground(stateColor == Timeline.DeadlineStatus.URGENT ? Theme.urgentText : INK);
+            var time = new DeadlineCaption(timeText, SECTION_SIZE, true, stateColor, historical);
+            time.setForeground(timeColor);
             time.setHorizontalAlignment(JLabel.RIGHT);
-            var note = label(timing.note(), CAPTION_SIZE, MUTED, false);
+            var note = label(noteText, CAPTION_SIZE, MUTED, false);
             note.setHorizontalAlignment(JLabel.RIGHT);
             stamp.setLayout(new java.awt.GridLayout(2, 1));
             stamp.add(time);
@@ -1867,7 +2715,7 @@ public final class Workbench {
                 : marker.scanTime(item.kind(), LocalDate.now(zone), dayFilter == null);
         String caption = date + (state.isEmpty() ? "" : "  ·  " + state) + (item.sample() ? "  ·  示例" : "");
         row.setToolTipText("事项 " + fullTitle + " · " + withCourseOpenAction(item, caption));
-        add(meta, new DeadlineCaption(withCourseOpenAction(item, caption), 12, false, stateColor), 0);
+        add(meta, new DeadlineCaption(withCourseOpenAction(item, caption), 12, false, stateColor, historical), 0);
         row.add(meta);
         return row;
     }
@@ -1881,6 +2729,7 @@ public final class Workbench {
         workSections.clear();
         details.removeAll();
         JPanel pane = column(SURFACE);
+        detailPane = pane;
         AssignmentDraftForm answer = null;
         installDetailInsets(pane);
         if (updateReview != null) add(pane, button(AgendaUpdate.RETURN, false, event -> returnToUpdates()), 10);
@@ -1890,8 +2739,23 @@ public final class Workbench {
         if (item == null) {
             if (recoveredView != null) {
                 if (previousCompleted.isEmpty()) add(pane, label(AgendaSelection.RECOVERED_MISSING, 16, MUTED, false), 0);
-            } else if (!search.getText().isBlank() || channel != null) {
-                add(pane, label("没有匹配的待处理事项", 16, MUTED, false), 0);
+            } else if (!search.getText().isBlank() || channel != null || dayFilter != null) {
+                add(pane, label(dayFilter != null && search.getText().isBlank() && channel == null
+                        ? "这一天没有待处理事项" : "没有匹配的待处理事项", 16, MUTED, false), 0);
+                var recovery = detailActions();
+                if (!search.getText().isBlank()) {
+                    recovery.add(button("清除搜索", false, event -> setSearchVisible(false)));
+                }
+                if (dayFilter != null) {
+                    recovery.add(button("显示全部日期", false, event -> clearDate()));
+                }
+                if (channel != null) {
+                    recovery.add(button("显示全部来源", false, event -> {
+                        channel = null;
+                        render(selected);
+                    }));
+                }
+                add(pane, recovery, SPACING_SMALL);
             } else if (inbox.items().isEmpty()) {
                 firstCourseActions(pane);
             } else {
@@ -1934,13 +2798,17 @@ public final class Workbench {
                 String when = found.point(zone).recoveredCaption(item.kind());
                 if (originalDeadline && when.startsWith("截止")) when = "原" + when;
                 add(pane, knownDeadline(item, when, originalDeadline), 3);
-                if (!found.approximate()) {
-                    String basis = found.time() == null ? "原文仅标明日期" : "根据已收录原文提取";
-                    add(pane, label(basis, 12, MUTED, false), 4);
+                if (found.approximate()) {
+                    add(pane, wrapped(DeadlinePresentation.APPROXIMATE_BASIS + "。"
+                            + DeadlinePresentation.APPROXIMATE_REMINDER, PAPER), 6);
+                } else if (found.time() == null) {
+                    add(pane, wrapped("原文仅标明日期。" + DeadlinePresentation.DATE_ONLY_REMINDER, PAPER), 6);
+                } else {
+                    add(pane, label("根据已收录原文提取", 12, MUTED, false), 4);
+                    addDetailReminder(pane, item);
                 }
-                if (found.exactTime() != null) addDetailReminder(pane, item);
             } else if (!cancelled && !item.general().status().awaitingDeadline() && (item.kind() == Kind.HOMEWORK || item.kind() == Kind.EVENT)) {
-                add(pane, detailDeadlineCaption("截止时间待确认", 13, false, item), 7);
+                add(pane, detailDeadlineCaption(Timeline.WAITING_FOR_DATE, 13, false, item), 7);
             }
             if (item.done() && item.general().status().awaitingDeadline()) add(pane, label(item.general().status().label, 13, MUTED, false), 7);
             if (!cancelled && applicationDeadlineConflict(item)) add(pane, wrapped(Timeline.APP_DEADLINE_CONFLICT, PAPER), 8);
@@ -1970,7 +2838,8 @@ public final class Workbench {
             if (actions.getComponentCount() != 0) add(pane, actions, SPACING_LARGE);
             var management = detailActions();
             if (!item.general().status().sourceClosed() && !item.submitted()) {
-                management.add(button(item.done() ? "恢复待处理" : "标记已处理", false, event -> changeDone(item)));
+                management.add(button(item.done() ? "恢复待处理" : "标记已处理", false,
+                        event -> changeDone(item, (JButton) event.getSource())));
             }
             JButton more = moreButton(event -> {
                 var anchor = (JButton) event.getSource();
@@ -2021,7 +2890,8 @@ public final class Workbench {
         var style = Theme.style();
         int width = details.getWidth();
         int padding = style.gap(Math.clamp(width / 14, SPACING_LARGE, 28));
-        return Math.max(padding, (width - style.readingWidth(width) + 1) / 2);
+        int reading = AgendaLayout.readingWidth(width, style.width());
+        return Math.max(padding, (width - reading + 1) / 2);
     }
 
     private int detailWidth() { return details.getWidth() - 2 * detailPadding(); }
@@ -2035,8 +2905,11 @@ public final class Workbench {
             int rowWidth = Math.min(Math.max(0, details.getWidth() - 2 * side), 158);
             int dockCenter = navigation.getWidth() / 2;
             int dockRadius = Math.min(dockCenter, 139);
-            if (left < dockCenter + dockRadius && left + rowWidth > dockCenter - dockRadius) bottom = 62;
+            if (left < dockCenter + dockRadius && left + rowWidth > dockCenter - dockRadius) {
+                bottom = AgendaLayout.NAV_DETAIL_BOTTOM;
+            }
         }
+        bottom = AgendaLayout.feedbackInset(bottom, actionFeedback.isVisible());
         var prior = pane.getInsets();
         if (prior.left != side || prior.bottom != bottom) {
             pane.setBorder(BorderFactory.createEmptyBorder(Theme.style().gap(SPACING_LARGE), side, bottom, side));
@@ -2128,14 +3001,25 @@ public final class Workbench {
             boolean expand = !originals.isVisible();
             expandedOriginals = expand ? item.id() : -1;
             if (expand && originals.getComponentCount() == 0) fillOriginals(originals, item, course, records);
-            originals.setVisible(expand);
+            var viewport = details.getParent() instanceof javax.swing.JViewport candidate ? candidate : null;
+            var position = viewport == null ? null : viewport.getViewPosition();
             var control = (JButton) event.getSource();
             control.setText(originalLabel(expand, records.size()));
             disclosure(control, expand);
+            if (expand) {
+                originals.setVisible(true);
+                originals.reveal();
+            } else {
+                originals.collapse();
+            }
             pane.revalidate();
             pane.repaint();
-            if (expand) originals.reveal();
-            else originals.settle();
+            // The disclosure changes height in place; the user's reading position stays put.
+            if (viewport != null && position != null) {
+                SwingUtilities.invokeLater(() -> {
+                    if (viewport.isShowing()) viewport.setViewPosition(position);
+                });
+            }
         });
         disclosure(toggle, open);
         add(provenance, toggle, 8);
@@ -2325,6 +3209,7 @@ public final class Workbench {
 
     private boolean openInlineAssignment(Item item, String action) {
         if (!frame.isShowing() || !workspace.is(WorkbenchPages.Page.AGENDA) || selected != item.id() || !embeddedAssignment(item)) return false;
+        hideActionFeedback();
         String link = item.link();
         var ref = inbox.itemRef(item.id());
         String key = CourseLinks.assignmentKey(link);
@@ -2338,6 +3223,7 @@ public final class Workbench {
     private void openWork(long id, String link) { openWork(id, link, ""); }
 
     private void openWork(long id, String link, String attachment) {
+        hideActionFeedback();
         var ref = inbox.itemRef(id);
         var provider = Provider.forAssignment(link);
         String key = CourseLinks.assignmentKey(link);
@@ -2421,26 +3307,134 @@ public final class Workbench {
         });
     }
 
-    private void changeDone(Item item) {
-        apply(() -> {
-            boolean keepPosition = updateReview == null && !item.done();
-            var previousDay = dayFilter;
-            var viewport = (javax.swing.JViewport) list.getParent();
-            var position = viewport.getViewPosition();
-            long preferred = item.done() ? item.id() : -1;
-            if (keepPosition) {
-                int index = list.getSelectedIndex();
-                if (index < 0) index = list.getFirstVisibleIndex();
-                if (index >= 0 && rows.get(index).id() == item.id() && rows.size() > 1) {
-                    index = index + 1 < rows.size() ? index + 1 : index - 1;
+    private void changeDone(Item item, JButton control) {
+        String key = "done:" + item.id();
+        if (!actions.begin(key)) return;
+        boolean wasDone = item.done();
+        var ref = inbox.itemRef(item.id());
+        String previousText = control.getText();
+        boolean returnToKeyboard = control.isFocusOwner();
+        control.setEnabled(false);
+        control.setText("处理中…");
+        control.paintImmediately(0, 0, control.getWidth(), control.getHeight());
+        var viewport = list.getParent() instanceof javax.swing.JViewport candidate ? candidate : null;
+        var position = viewport == null ? null : viewport.getViewPosition();
+        var previousDay = dayFilter;
+        int selection = list.getSelectedIndex();
+        // Let the pressed control paint "处理中…" before the local commit changes the list.
+        SwingUtilities.invokeLater(() -> {
+            try {
+                int next = AgendaKeyboard.nextSelection(selection, rows.size(), wasDone);
+                long preferred = wasDone ? item.id() : next >= 0 && next < rows.size() ? rows.get(next).id() : -1;
+                inbox.setDone(item.id(), !wasDone);
+                var current = inbox.item(item.id());
+                if (current == null || current.done() != !wasDone) {
+                    control.setText(previousText);
+                    control.setEnabled(true);
+                    showActionFeedback(AgendaSelection.STALE, List.of(
+                            new FeedbackAction("重试", () -> changeDone(item, control)),
+                            new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+                    return;
                 }
-                if (index >= 0 && rows.get(index).id() != item.id()) preferred = rows.get(index).id();
+                if (updateReview == null && wasDone) dayFilter = null;
+                render(preferred);
+                if (!wasDone && viewport != null && java.util.Objects.equals(previousDay, dayFilter)) {
+                    restoreViewport(viewport, position);
+                }
+                if (returnToKeyboard) list.requestFocusInWindow();
+                if (ref != null) {
+                    showActionFeedback((wasDone ? "已恢复「" : "已处理「") + title(item) + "」",
+                            List.of(new FeedbackAction("撤销", () -> undoDone(ref, item.kind(), !wasDone))), 10_000);
+                }
+            } catch (IOException unavailable) {
+                control.setText(previousText);
+                control.setEnabled(true);
+                showActionFeedback("没有完成「" + title(item) + "」", List.of(
+                        new FeedbackAction("重试", () -> changeDone(item, control)),
+                        new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+                error("保存本机数据失败。\n" + unavailable.getMessage());
+            } finally {
+                actions.end(key);
             }
-            inbox.setDone(item.id(), !item.done());
-            if (updateReview == null && item.done()) dayFilter = null;
-            render(preferred);
-            if (keepPosition && java.util.Objects.equals(previousDay, dayFilter)) restoreViewport(viewport, position);
         });
+    }
+
+    /**
+     * Undo re-reads the current item and applies the inverse status. Reusing the pre-apply target
+     * is deliberately refused by {@link DesktopInbox#applyStatus}, so a concurrent edit wins.
+     */
+    private void undoDone(AgendaSelection.Ref ref, Kind kind, boolean expectedDone) {
+        String key = "undo:" + ref.id();
+        if (!actions.begin(key)) return;
+        try {
+            var fresh = inbox.statusTarget(ref);
+            var current = inbox.rememberedItem(ref);
+            if (fresh == null || current == null || current.done() != expectedDone) {
+                showActionFeedback(AgendaSelection.STALE, List.of(new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+                return;
+            }
+            if (!inbox.applyStatus(List.of(fresh), new AgendaStatus(!expectedDone, kind))) {
+                showActionFeedback(AgendaSelection.STALE, List.of(new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+                return;
+            }
+            render(current.id());
+            list.requestFocusInWindow();
+            showActionFeedback((expectedDone ? "已恢复「" : "已重新处理「") + title(current) + "」",
+                    List.of(new FeedbackAction("关闭", this::hideActionFeedback)), 6_000);
+        } catch (IOException unavailable) {
+            showActionFeedback("保存本机数据失败", List.of(
+                    new FeedbackAction("重试", () -> undoDone(ref, kind, expectedDone)),
+                    new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+        } finally {
+            actions.end(key);
+        }
+    }
+
+    private record FeedbackAction(String label, Runnable action) {}
+
+    /** One bounded inline banner: success keeps one undo for a short while, failure offers retry. */
+    private void showActionFeedback(String message, List<FeedbackAction> choices, int autoHideMillis) {
+        actionFeedbackTimer.stop();
+        actionFeedback.removeAll();
+        var text = label(message, 13, INK, false);
+        text.setToolTipText(message);
+        actionFeedback.add(text);
+        for (var choice : choices) {
+            actionFeedback.add(button(choice.label(), false, event -> {
+                hideActionFeedback();
+                choice.action().run();
+            }));
+        }
+        actionFeedback.setVisible(true);
+        actionFeedback.revalidate();
+        actionFeedback.repaint();
+        actionFeedback.reveal(0f, MOTION_MILLIS);
+        refreshFeedbackClearance();
+        if (autoHideMillis > 0) {
+            actionFeedbackTimer.setInitialDelay(autoHideMillis);
+            actionFeedbackTimer.restart();
+        }
+    }
+
+    private void hideActionFeedback() {
+        actionFeedbackTimer.stop();
+        actionFeedback.setVisible(false);
+        actionFeedback.settle();
+        refreshFeedbackClearance();
+        if (actionFeedback.getParent() != null) {
+            actionFeedback.getParent().revalidate();
+            actionFeedback.getParent().repaint();
+        }
+    }
+
+    /** Gives the detail reading pane transient bottom room for the floating bar and the dock. */
+    private void refreshFeedbackClearance() {
+        if (detailPane == null) return;
+        installDetailInsets(detailPane);
+        if (actionFeedback.getParent() != null) {
+            actionFeedback.getParent().revalidate();
+            actionFeedback.getParent().repaint();
+        }
     }
 
     private void delete(Item item) {
@@ -2611,6 +3605,7 @@ public final class Workbench {
             intakeWorker = null;
             pending.cancel(true);
             modelBusy = false;
+            actions.end("intake:send");
             if (status.getText().equals("正在理解要求…")) status.setText("");
         }
         agentSession = null;
@@ -2621,7 +3616,26 @@ public final class Workbench {
 
     private void submitPageDraft(IntakePage.Submission submitted) {
         if (!intakePage.current(submitted)) return;
-        if (modelBusy) { intakePage.feedback("上一条要求仍在处理中。", false); return; }
+        if (modelBusy || actions.running("intake:send")) {
+            intakePage.feedback("上一条要求仍在处理中。", false);
+            return;
+        }
+        if (!actions.begin("intake:send")) {
+            intakePage.feedback("上一条要求仍在处理中。", false);
+            return;
+        }
+        intakeGuardAdopted = false;
+        try {
+            submitPageDraftWhileClaimed(submitted);
+        } finally {
+            // A synchronous path releases the single-flight claim now; an async worker adopts it
+            // and releases it from its EDT completion callback.
+            if (!intakeGuardAdopted) actions.end("intake:send");
+            intakeGuardAdopted = false;
+        }
+    }
+
+    private void submitPageDraftWhileClaimed(IntakePage.Submission submitted) {
         var target = submitted.context().target();
         var scope = submitted.context().scope();
         if (scope != null && inbox.rememberedItem(scope) == null) {
@@ -2688,18 +3702,32 @@ public final class Workbench {
 
     private void previewAppearance(InterfaceStyle.Change change) {
         var submission = pageSubmission;
-        var preview = new AppearancePreview(change.after(), DesktopAppearance.read(inbox.directory()).palette());
-        intakePage.answer(change.preview(), preview, List.of(new IntakePage.Shortcut("应用外观", () -> {
+        var base = DesktopAppearance.read(inbox.directory()).palette();
+        try {
+            InterfaceStyle.ensureReadable(change.after().palette(base));
+        } catch (IllegalArgumentException unreadable) {
+            intakePage.answer(unreadable.getMessage());
+            return;
+        }
+        var preview = new AppearancePreview(change.after(), base);
+        String detail = "预览 · 尚未应用\n" + change.preview() + "\n当前外观保持不变。";
+        intakePage.answer(detail, preview, List.of(new IntakePage.Shortcut("应用外观", () -> {
             if (submission == null || !intakePage.current(submission)) return;
+            if (!actions.begin("appearance:apply")) return;
             try {
+                intakePage.answer("正在应用外观…");
                 if (!InterfaceStyle.read(inbox.directory()).equals(change.before())) {
-                    intakePage.answer("外观设置已变化。重新发送这条要求即可生成新预览。");
+                    intakePage.answer("外观设置已变化。预览没有覆盖后台改动，重新发送这条要求即可生成新预览。");
                     return;
                 }
                 change.after().save(inbox.directory());
-                intakePage.answer("外观已保存，下次打开 EasyDDL 时生效。");
-            } catch (IOException unavailable) { intakePage.answer("暂时无法保存外观。"); }
-        }), new IntakePage.Shortcut("保留当前外观", () -> intakePage.answer("已保留当前外观。"))));
+                intakePage.answer("外观已应用，下次打开 EasyDDL 时生效。");
+            } catch (IOException unavailable) {
+                intakePage.answer("暂时无法保存外观，当前外观保持不变。");
+            } finally {
+                actions.end("appearance:apply");
+            }
+        }), new IntakePage.Shortcut("取消预览", () -> intakePage.answer("已取消预览，当前外观保持不变。"))));
     }
 
     private void checkCampusLectures(IntakePage.Submission submitted, UcasLecturePortal.Request request, boolean interactive) {
@@ -2716,20 +3744,25 @@ public final class Workbench {
                     return;
                 }
                 long now = System.currentTimeMillis();
-                if (request.checkSchedule()) finishCampusLectures(request, UcasLecturePortal.compare(read.pages(), request, now));
+                if (request.checkSchedule()) finishCampusLectures(submitted, request, UcasLecturePortal.compare(read.pages(), request, now));
                 else intakePage.answer(UcasLecturePortal.answer(read.pages(), request, now));
             }, () -> {});
         } finally { pageSubmission = previous; }
     }
 
-    private void finishCampusLectures(UcasLecturePortal.Request request, CampusLectures.Check checked) {
+    private void finishCampusLectures(IntakePage.Submission submitted, UcasLecturePortal.Request request, CampusLectures.Check checked) {
         var reviewed = checked.result();
         if (request.importItems() && !reviewed.free().isEmpty()) {
-            apply(() -> {
-                String saved = capturePasted(reviewed.toImport(request.humanities()));
-                intakePage.answer(saved + "\n待核对 " + reviewed.unverified() + " 场。",
-                        List.of(new IntakePage.Shortcut("查看事项", this::openItems)));
-            });
+            int count = reviewed.free().size();
+            intakePage.answer(checked.status() + "\n将汇入 " + count + " 场不撞课讲座，待核对 " + reviewed.unverified() + " 场。",
+                    List.of(new IntakePage.Shortcut("确认汇入 " + count + " 场", () -> {
+                        if (!intakePage.current(submitted)) return;
+                        apply(() -> {
+                            String saved = capturePasted(reviewed.toImport(request.humanities()));
+                            intakePage.answer(saved + "\n待核对 " + reviewed.unverified() + " 场。",
+                                    List.of(new IntakePage.Shortcut("查看事项", this::openItems)));
+                        });
+                    }), new IntakePage.Shortcut("暂不汇入", () -> intakePage.answer("已保留查询结果，没有汇入事项。"))));
         } else {
             var titles = reviewed.free().stream().limit(8).map(message -> message.candidate().title()).toList();
             intakePage.answer(checked.status() + (titles.isEmpty() ? "" : "\n" + String.join("\n", titles)));
@@ -4667,6 +5700,12 @@ public final class Workbench {
     private <T> void startModelDraft(java.util.concurrent.Callable<T> read,
                                      java.util.function.Consumer<T> show, Runnable onFailure) {
         var submitted = pageSubmission;
+        boolean adopted = actions.running("intake:send");
+        if (!adopted && !actions.begin("intake:send")) {
+            if (submitted != null) intakePage.feedback("上一条要求仍在处理中。", false);
+            return;
+        }
+        intakeGuardAdopted = true;
         if (submitted != null) intakePage.busy(true);
         modelBusy = true;
         status.setText("正在理解要求…");
@@ -4676,16 +5715,24 @@ public final class Workbench {
             }
 
             @Override protected void done() {
-                if (isCancelled()) return;
-                modelBusy = false;
-                if (submitted != null) {
-                    if (intakeWorker == this) intakeWorker = null;
-                    intakePage.busy(false);
-                    if (status.getText().equals("正在理解要求…")) status.setText("");
+                try {
+                    if (isCancelled()) {
+                        if (submitted != null) intakePage.busy(false);
+                        modelBusy = false;
+                        return;
+                    }
+                    modelBusy = false;
+                    if (submitted != null) {
+                        if (intakeWorker == this) intakeWorker = null;
+                        intakePage.busy(false);
+                        if (status.getText().equals("正在理解要求…")) status.setText("");
+                    }
+                    if (!frame.isDisplayable()) return;
+                    if (submitted == null) present();
+                    else intakePage.deliver(submitted, this::present);
+                } finally {
+                    actions.end("intake:send");
                 }
-                if (!frame.isDisplayable()) return;
-                if (submitted == null) present();
-                else intakePage.deliver(submitted, this::present);
             }
 
             private void present() {
@@ -4992,12 +6039,57 @@ public final class Workbench {
         var rows = targets.stream().map(target -> agendaItemTitle(target)
                 + (target.due() == null ? "" : " · " + date(target.due())) + (target.sample() ? " · 示例" : "")).toList();
         if (!previewAgendaAction("处理事项", edit.description(), rows, edit.description())) return;
-        apply(() -> {
-            if (!inbox.applyStatus(targets, edit)) { error(AgendaSelection.STALE); return; }
+        if (!actions.begin("status:batch")) return;
+        try {
+            if (!inbox.applyStatus(targets, edit)) {
+                showActionFeedback(AgendaSelection.STALE, List.of(
+                        new FeedbackAction("重新查询", () -> showAgendaStatus(edit)),
+                        new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+                return;
+            }
             dayFilter = null;
             render(-1);
-            status.setText(edit.applied(targets.size()));
-        });
+            showActionFeedback(edit.applied(targets.size()), List.of(
+                    new FeedbackAction(edit.undoLabel(), () -> undoStatusBatch(targets, edit))), 10_000);
+        } catch (IOException unavailable) {
+            showActionFeedback("保存本机数据失败", List.of(
+                    new FeedbackAction("重试", () -> showAgendaStatus(edit)),
+                    new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+        } finally {
+            actions.end("status:batch");
+        }
+    }
+
+    /** Batch undo projects every original ref again and applies the inverse to the current rows. */
+    private void undoStatusBatch(List<AgendaStatus.Target> targets, AgendaStatus edit) {
+        if (!actions.begin("undo:batch")) return;
+        try {
+            var fresh = new ArrayList<AgendaStatus.Target>();
+            for (var target : targets) {
+                var current = target == null ? null : inbox.statusTarget(target.ref());
+                if (current == null) {
+                    showActionFeedback(AgendaSelection.STALE, List.of(
+                            new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+                    return;
+                }
+                fresh.add(current);
+            }
+            var reverse = edit.reverse();
+            if (!inbox.applyStatus(fresh, reverse)) {
+                showActionFeedback(AgendaSelection.STALE, List.of(
+                        new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+                return;
+            }
+            render(-1);
+            showActionFeedback(reverse.applied(fresh.size()),
+                    List.of(new FeedbackAction("关闭", this::hideActionFeedback)), 6_000);
+        } catch (IOException unavailable) {
+            showActionFeedback("保存本机数据失败", List.of(
+                    new FeedbackAction("重试", () -> undoStatusBatch(targets, edit)),
+                    new FeedbackAction("关闭", this::hideActionFeedback)), 0);
+        } finally {
+            actions.end("undo:batch");
+        }
     }
 
     private boolean previewAgendaAction(String heading, String description, List<String> rows, String confirm) {
@@ -7173,7 +8265,8 @@ public final class Workbench {
     private void firstCourseActions(JPanel pane) {
         var rule = inbox.rule();
         if (!rule.courseHomework() || rule.courseProviders().size() != 1 || !rule.courseProviders().iterator().next().active()) {
-            add(pane, button("汇入课程作业", true, event -> addCourseHomework(IntakeConnections.Course.CHOOSE)), 0);
+            firstImportButton = button("汇入课程作业", true, event -> addCourseHomework(IntakeConnections.Course.CHOOSE));
+            add(pane, firstImportButton, 0);
             add(pane, button(InstructionPlan.TRY_EXAMPLE, false, event -> composeDraft(null, null, InstructionPlan.INTAKE_EXAMPLE)), 8);
             return;
         }
@@ -8138,23 +9231,35 @@ public final class Workbench {
         long now = System.currentTimeMillis();
         if (refreshCourseOpenActions(now)) restoreAgendaPosition(agendaPosition());
         refreshDeadlineColors(now);
-        apply(() -> {
-            var due = inbox.dueReminders(now);
-            for (Item item : due) notice(item.kind() == Kind.SCHEDULE ? "日程即将开始" : item.kind() == Kind.OTHER ? "事项时间将至" : "即将截止",
-                    title(item) + " · " + date(item.remindedFor()));
-        });
+        if (tray == null) return;
+        apply(() -> inbox.deliverReminders(now, reminder -> {
+            var item = reminder.item();
+            return deliverReminder(reminderNotice(item.kind(), title(item), date(reminder.deadline())), this::offerTrayMessage);
+        }));
     }
 
     private void addDetailReminder(JPanel pane, Item item) {
         if (item.done() || dateUnconfirmed(item)) return;
         long now = System.currentTimeMillis();
+        if (Integer.valueOf(0).equals(item.reminderOverride())) {
+            add(pane, label("此事项的时间提醒已关闭", 12, MUTED, false), 7);
+            return;
+        }
+        var deadline = displayedDeadline(item);
+        String notice = deadline == null ? "" : DeadlinePresentation.reminderNotice(deadline, now, zone);
+        if (!notice.isEmpty()) {
+            add(pane, label(notice, 12, MUTED, false), 7);
+            return;
+        }
         var times = inbox.reminderTimes(item, itemRoster).stream().filter(at -> at > now).map(this::date).toList();
         if (!times.isEmpty()) {
             var reminder = label((item.sample() ? "示例提醒  " : "提醒时间  ") + String.join("、", times), 12, MUTED, false);
             reminder.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 2));
             add(pane, reminder, 6);
-        } else if (Integer.valueOf(0).equals(item.reminderOverride())) {
-            add(pane, label("此事项的时间提醒已关闭", 12, MUTED, false), 7);
+        } else if (inbox.hasReminderPlan(item, itemRoster)) {
+            boolean defaults = item.reminderOverride() == null && !inbox.itemRules().hasReminderRules();
+            add(pane, label((defaults ? "默认提醒时刻已过" : "提醒时刻已过") + "，未安排新的提醒。可在「更多」中校正截止时间。",
+                    12, MUTED, false), 7);
         }
     }
 
@@ -8192,19 +9297,56 @@ public final class Workbench {
         frame.setExtendedState(frame.getExtendedState() & ~JFrame.ICONIFIED);
         frame.toFront();
         inlineAssignment.showing(workspace.is(WorkbenchPages.Page.AGENDA));
+        maybeRecommendDesktopCard();
     }
 
     private void requestExit() {
         if (frame.isDisplayable()) inlineAssignment.requestExit(chaoxing.hasUnsavedAssignment(), frame::dispose);
     }
 
+    record ReminderNotice(String title, String message) {}
+
+    static ReminderNotice reminderNotice(Kind kind, String itemTitle, String stamp) {
+        String title = kind == Kind.SCHEDULE ? "日程即将开始"
+                : kind == Kind.OTHER ? "事项时间将至" : "即将截止";
+        return new ReminderNotice(title, itemTitle + " · " + stamp);
+    }
+
+    /** Deadline reminders carry tray content only; there is deliberately no inline status field. */
+    static boolean deliverReminder(ReminderNotice notice, java.util.function.BiPredicate<String, String> trayNotice) {
+        return trayNotice.test(trayTitle(notice.title()), notice.message());
+    }
+
+    static String trayTitle(String title) {
+        return "EasyDDL · " + title;
+    }
+
     private void notice(String title, String message) {
+        notice(title, message, BODY);
+    }
+
+    private void notice(String title, String message, Color color) {
         status.setText(title + " · " + message);
-        status.setForeground(GREEN);
-        if (tray != null) tray.displayMessage("EasyDDL · " + title, message, TrayIcon.MessageType.INFO);
+        status.setForeground(color);
+        trayNotice(title, message);
+    }
+
+    private void trayNotice(String title, String message) {
+        offerTrayMessage(trayTitle(title), message);
+    }
+
+    private boolean offerTrayMessage(String title, String message) {
+        if (tray == null) return false;
+        try {
+            tray.displayMessage(title, message, TrayIcon.MessageType.INFO);
+            return true;
+        } catch (IllegalStateException | SecurityException unavailable) {
+            return false;
+        }
     }
 
     private void shutdown() {
+        guideTimer.stop();
         stopWorkContent();
         if (trayMenu != null) trayMenu.dispose();
         desktopDeadlineCard.stop();
@@ -8339,6 +9481,7 @@ public final class Workbench {
         private final boolean past;
         private final boolean current;
         private final int dashPhase;
+        private final DateNode node;
 
         DateCell(Timeline.Slot slot, LocalDate today, List<Item> pending, List<Item> completed, int axisY) {
             super(null);
@@ -8349,7 +9492,8 @@ public final class Workbench {
             dashPhase = slot.left() % 9;
             setOpaque(false);
             stemEnd = day.count() == 0 ? axisY : axisItemTop(slot.above(), axisY, day.count() - 1) + 12;
-            JButton node = new DateNode(day, today, completed);
+            DateNode node = new DateNode(day, today, completed);
+            this.node = node;
             var markerItems = pending.isEmpty() ? completed : pending;
             if (markerItems.isEmpty()) node.setForeground(past ? HISTORY_LINE : AXIS_LINE);
             else setAxisDeadlineColor(node, markerItems);
@@ -8362,7 +9506,7 @@ public final class Workbench {
                 JButton trace = new JButton(text);
                 trace.putClientProperty("html.disable", true);
                 trace.setForeground(MUTED);
-                trace.setFont(font(11, false));
+                trace.setFont(font(SUPPORTING_TEXT_SIZE, false));
                 trace.setContentAreaFilled(false);
                 trace.setBorder(BorderFactory.createEmptyBorder());
                 trace.setHorizontalAlignment(JButton.LEFT);
@@ -8420,7 +9564,7 @@ public final class Workbench {
         String title = title(item);
         preview.add(label(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())),
                 13, INK, selected == item.id()));
-        var caption = new DeadlineCaption(timing, 11, false, Timeline.DeadlineStatus.UNDATED);
+        var caption = new DeadlineCaption(timing, SUPPORTING_TEXT_SIZE, false, Timeline.DeadlineStatus.UNDATED);
         setAxisDeadlineColor(caption, List.of(item));
         preview.add(caption);
         preview.getAccessibleContext().setAccessibleName("打开事项 " + title + "，" + timing);
@@ -8486,7 +9630,11 @@ public final class Workbench {
     private final class DateNode extends JButton {
         private final Timeline.Day day;
         private final String label;
+        private final Timer focusFade = new Timer(15, event -> tickFocus());
         private Timeline.DeadlineStatus tone;
+        private boolean historical = true;
+        private float focusGlow;
+        private long focusStarted;
 
         DateNode(Timeline.Day day, LocalDate today, List<Item> completed) {
             this.day = day;
@@ -8498,12 +9646,20 @@ public final class Workbench {
             getAccessibleContext().setAccessibleName(label + (day.count() > 0 ? "，" + day.count() + " 项" : ""));
             setEnabled(day.count() > 0 || !completed.isEmpty());
             addActionListener(event -> {
+                boolean keyboard = isFocusOwner();
                 if (day.count() == 0) showCompleted(day.date(), completed);
                 else {
                     updateReview = null;
                     axisSelected = -1;
                     dayFilter = day.date().equals(dayFilter) ? null : day.date();
                     render(selected);
+                    if (keyboard) {
+                        var chosen = dayFilter;
+                        SwingUtilities.invokeLater(() -> {
+                            if (chosen != null) focusAxisDay(chosen);
+                            else if (dateScroll != null) dateScroll.requestFocusInWindow();
+                        });
+                    }
                 }
             });
         }
@@ -8513,28 +9669,73 @@ public final class Workbench {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             int x = DateCell.DOT_X;
             boolean active = day.date().equals(dayFilter);
+            boolean focused = day.date().equals(selectedAxisDay);
+            boolean nearest = day.date().equals(nearestAxisDay);
+            if (focused) {
+                if (!motionEnabled()) {
+                    focusGlow = 1;
+                    focusFade.stop();
+                } else if (focusGlow < 1 && !focusFade.isRunning()) {
+                    focusStarted = System.nanoTime();
+                    focusFade.start();
+                }
+            } else {
+                focusGlow = 0;
+                focusFade.stop();
+            }
             if (active || getModel().isRollover() || hasFocus()) {
                 g.setColor(active ? SELECTED : RAIL);
                 g.fillRoundRect(x + 5, 3, getWidth() - x - 9, 17, 6, 6);
+                if (hasFocus()) {
+                    g.setColor(OCHRE);
+                    g.drawRoundRect(x + 5, 3, getWidth() - x - 10, 16, 6, 6);
+                }
             }
             boolean today = label.equals("今天");
             int radius = active || today ? 5 : day.count() > 0 ? 4 : 3;
             if (tone == null) {
                 g.setColor(today ? INK : getForeground());
                 g.fillOval(x - radius, 21 - radius, radius * 2, radius * 2);
-            } else paintDeadlineMark(g, tone, x - radius, 21 - radius, radius * 2);
+            } else paintDeadlineMark(g, tone, historical, x - radius, 21 - radius, radius * 2);
+            int ring = TimelineFocus.ringPriority(focused, nearest);
+            if (ring > 0) {
+                // Emphasis is a thin ring: never a larger urgent fill, and selection outranks nearest.
+                var tint = ring == 2 ? ACCENT_TEXT : OCHRE;
+                int alpha = Math.round(255 * (ring == 2 ? .18f + .27f * focusGlow : .42f));
+                g.setColor(new Color(tint.getRed(), tint.getGreen(), tint.getBlue(), alpha));
+                g.setStroke(new java.awt.BasicStroke(ring == 2 ? 1.4f : 1.1f));
+                int ringRadius = radius + 3;
+                g.draw(new java.awt.geom.Ellipse2D.Double(x - ringRadius, 21 - ringRadius,
+                        ringRadius * 2, ringRadius * 2));
+            }
             g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
             var text = new java.awt.font.TextLayout(label, font(13, today || active), g.getFontRenderContext());
             int start = x + 8;
             double available = getWidth() - start - 3;
             double scale = Math.min(dateLabelScale(getParent().getX() + getX() + x), available / Math.max(1, text.getBounds().getMaxX()));
-            g.setColor(today || active ? INK : MUTED);
+            g.setColor(today || active || focused ? INK : MUTED);
             if (scale > 0) {
                 g.translate(start, 17);
                 g.scale(scale, scale);
                 text.draw(g, 0, 0);
             }
             g.dispose();
+        }
+
+        private void tickFocus() {
+            if (!isShowing()) {
+                focusFade.stop();
+                return;
+            }
+            float elapsed = Math.min(1f, (System.nanoTime() - focusStarted) / (float) (MOTION_MILLIS * 1_000_000L));
+            focusGlow = (float) revealProgress(elapsed);
+            repaint();
+            if (elapsed >= 1f) focusFade.stop();
+        }
+
+        @Override public void removeNotify() {
+            focusFade.stop();
+            super.removeNotify();
         }
     }
 

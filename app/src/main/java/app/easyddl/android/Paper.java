@@ -38,7 +38,9 @@ import static app.easyddl.core.VisualMetrics.*;
 final class Paper {
     private static final Typeface REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
     private static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+    // API 26/27 only expose normal/medium here; API 28+ can carry the shared 600/650 weights.
     private static final Typeface EMPHASIS = android.os.Build.VERSION.SDK_INT >= 28 ? Typeface.create(REGULAR, 600, false) : MEDIUM;
+    private static final Typeface STRONG = android.os.Build.VERSION.SDK_INT >= 28 ? Typeface.create(REGULAR, 650, false) : MEDIUM;
 
     private final Context context;
     final PaperColors.Palette colors;
@@ -66,7 +68,19 @@ final class Paper {
         return styleText(new TextView(context), value, size, color, bold);
     }
 
-    TextView deadlineText(CharSequence value, int size, Timeline.DeadlineStatus status, boolean bold) {
+    /** Shared reading roles use explicit CSS-style weights; API 26/27 fall back to medium. */
+    TextView text(CharSequence value, int size, int color, int weight) {
+        return styleText(new TextView(context), value, size, color, weight);
+    }
+
+    private static Typeface typeface(int weight) {
+        if (weight >= DETAIL_TITLE_WEIGHT) return STRONG;
+        if (weight >= ITEM_TITLE_WEIGHT) return EMPHASIS;
+        return REGULAR;
+    }
+
+    TextView deadlineText(CharSequence value, int size, Timeline.DeadlineStatus status,
+                          boolean historical, boolean bold) {
         float radius = dp(6) / 2f;
         TextView text = new TextView(context) {
             private final Paint marker = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -77,17 +91,17 @@ final class Paper {
                     var metrics = getPaint().getFontMetrics();
                     float x = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? getWidth() - radius : radius;
                     float y = getTotalPaddingTop() + layout.getLineBaseline(0) + (metrics.ascent + metrics.descent) / 2;
-                    deadlineDot(canvas, marker, x, y, radius, status);
+                    deadlineDot(canvas, marker, x, y, radius, status, historical);
                 }
                 super.onDraw(canvas);
             }
         };
         text.setPaddingRelative(dp(11), 0, 0, 0);
-        return styleText(text, value, size, status == Timeline.DeadlineStatus.PAST ? colors.pastText() : colors.muted(), bold);
+        return styleText(text, value, size, colors.deadlineText(status, historical), bold);
     }
 
     final class DeadlineCard extends LinearLayout {
-        private final TextView time = text("", DEADLINE_TIME_SIZE, colors.ink(), true);
+        private final TextView time = text("", DEADLINE_TIME_SIZE, colors.ink(), DEADLINE_TIME_WEIGHT);
         private final TextView remaining = text("", CAPTION_SIZE, colors.urgentText(), true);
         private final LinearLayout warning = column();
 
@@ -126,8 +140,9 @@ final class Paper {
         }
     }
 
-    void deadlineDot(Canvas canvas, Paint paint, float x, float y, float radius, Timeline.DeadlineStatus status) {
-        paint.setColor(colors.deadlineMark(status));
+    void deadlineDot(Canvas canvas, Paint paint, float x, float y, float radius,
+                     Timeline.DeadlineStatus status, boolean historical) {
+        paint.setColor(colors.deadlineMark(status, historical));
         canvas.drawCircle(x, y, radius, paint);
         int outline = colors.deadlineMarkOutline(status);
         if (outline != 0) {
@@ -141,10 +156,14 @@ final class Paper {
     }
 
     private TextView styleText(TextView text, CharSequence value, int size, int color, boolean bold) {
+        return styleText(text, value, size, color, bold ? ITEM_TITLE_WEIGHT : 400);
+    }
+
+    private TextView styleText(TextView text, CharSequence value, int size, int color, int weight) {
         text.setText(value);
         text.setTextSize(style.font(size));
         text.setTextColor(color);
-        text.setTypeface(bold ? EMPHASIS : REGULAR);
+        text.setTypeface(typeface(weight));
         text.setLineSpacing(dp(2), 1.0f);
         return text;
     }
@@ -305,7 +324,7 @@ final class Paper {
     final class PhoneNav extends LinearLayout {
         private final String label;
         private final View indicator = new View(context);
-        private final TextView badge = text("", 10, colors.onAccent(), true);
+        private final TextView badge = text("", SUPPORTING_TEXT_SIZE, colors.onAccent(), true);
 
         PhoneNav(String label, int icon, boolean active, Runnable click) {
             super(context);
@@ -331,9 +350,9 @@ final class Paper {
             iconArea.addView(glyph, new FrameLayout.LayoutParams(dp(27), dp(27), Gravity.CENTER));
             badge.setGravity(Gravity.CENTER);
             badge.setIncludeFontPadding(false);
-            badge.setPadding(dp(4), 0, dp(4), 0);
-            badge.setMinWidth(dp(16));
-            badge.setMinHeight(dp(16));
+            badge.setPadding(dp(5), 0, dp(5), 0);
+            badge.setMinWidth(dp(20));
+            badge.setMinHeight(dp(20));
             badge.setBackground(shape(colors.accent(), colors.accent(), 20));
             iconArea.addView(badge, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
             addView(iconArea, new LayoutParams(dp(59), dp(38)));
@@ -354,7 +373,11 @@ final class Paper {
     }
 
     RippleDrawable touchSurface(int fill, int radius) {
-        return new RippleDrawable(touch, shape(fill, fill, radius), shape(Color.WHITE, Color.WHITE, radius));
+        return touchSurface(fill, fill, radius);
+    }
+
+    RippleDrawable touchSurface(int fill, int stroke, int radius) {
+        return new RippleDrawable(touch, shape(fill, stroke, radius), shape(Color.WHITE, Color.WHITE, radius));
     }
 
     void disclosure(Button button, boolean expanded) {

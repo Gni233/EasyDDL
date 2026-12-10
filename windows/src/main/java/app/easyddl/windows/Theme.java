@@ -72,7 +72,7 @@ final class Theme {
     private static Color onAccent, pastCaption;
     private static final BasicStroke DEADLINE_EDGE = new BasicStroke(1f);
     static Color urgentSurface, urgentText;
-    private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_MARKS = new EnumMap<>(Timeline.DeadlineStatus.class);
+    private static PaperColors.Palette activePalette = PaperColors.LIGHT;
     private static final EnumMap<Timeline.DeadlineStatus, Color> DEADLINE_OUTLINES = new EnumMap<>(Timeline.DeadlineStatus.class);
 
     private static app.easyddl.core.InterfaceStyle style = app.easyddl.core.InterfaceStyle.DEFAULT;
@@ -112,6 +112,7 @@ final class Theme {
 
     static void install(PaperColors.Palette palette, app.easyddl.core.InterfaceStyle profile) {
         style = profile;
+        activePalette = palette;
         PAPER = new Color(palette.paper());
         RAIL = new Color(palette.rail());
         SURFACE = new Color(palette.surface());
@@ -136,7 +137,6 @@ final class Theme {
         MAUVE = new Color(palette.mauve());
         DesktopAppearance.installWindowTheme(palette);
         for (var status : Timeline.DeadlineStatus.values()) {
-            DEADLINE_MARKS.put(status, new Color(palette.deadlineMark(status)));
             int outline = palette.deadlineMarkOutline(status);
             DEADLINE_OUTLINES.put(status, outline == 0 ? null : new Color(outline, true));
         }
@@ -183,16 +183,26 @@ final class Theme {
         UIManager.put("OptionPane.noButtonText", "取消");
     }
 
-    static Color deadlineMark(Timeline.DeadlineStatus status) { return DEADLINE_MARKS.get(status); }
+    /** Single-argument marks default to history so a missing flag never paints an old item red. */
+    static Color deadlineMark(Timeline.DeadlineStatus status) { return deadlineMark(status, true); }
+
+    static Color deadlineMark(Timeline.DeadlineStatus status, boolean historical) {
+        return new Color(activePalette.deadlineMark(status, historical));
+    }
 
     static void paintDeadlineMark(Graphics2D graphics, Timeline.DeadlineStatus status, int x, int y, int diameter) {
+        paintDeadlineMark(graphics, status, true, x, y, diameter);
+    }
+
+    static void paintDeadlineMark(Graphics2D graphics, Timeline.DeadlineStatus status, boolean historical,
+                                  int x, int y, int diameter) {
         var g = (Graphics2D) graphics.create();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
         g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
         var outline = DEADLINE_OUTLINES.get(status);
         double inset = outline == null ? 0 : .75;
         var circle = new Ellipse2D.Double(x + inset, y + inset, diameter - 2 * inset, diameter - 2 * inset);
-        g.setColor(deadlineMark(status));
+        g.setColor(deadlineMark(status, historical));
         g.fill(circle);
         if (outline != null) {
             g.setStroke(DEADLINE_EDGE);
@@ -210,10 +220,88 @@ final class Theme {
         return label;
     }
 
+    /** A single-line label that ends long text with an ellipsis instead of clipping it mid-character. */
+    static JLabel ellipsisLabel(String value, int size, Color color, boolean bold) {
+        return new EllipsisLabel(value, size, color, bold);
+    }
+
+    static String elided(String value, java.awt.FontMetrics metrics, int width) {
+        if (value == null || value.isEmpty()) return "";
+        if (width <= 0) return "";
+        if (metrics.stringWidth(value) <= width) return value;
+        String mark = "…";
+        int ellipsis = metrics.stringWidth(mark);
+        if (width <= ellipsis) return "";
+        int end = value.length();
+        while (end > 0) {
+            end = value.offsetByCodePoints(0, value.codePointCount(0, end) - 1);
+            if (metrics.stringWidth(value.substring(0, end) + mark) <= width) return value.substring(0, end) + mark;
+        }
+        return mark;
+    }
+
+    private static final class EllipsisLabel extends JLabel {
+        EllipsisLabel(String value, int size, Color color, boolean bold) {
+            super(value);
+            putClientProperty("html.disable", true);
+            setFont(font(size, bold));
+            setForeground(color);
+        }
+
+        @Override public Dimension getMinimumSize() {
+            var size = super.getMinimumSize();
+            size.width = 0;
+            return size;
+        }
+
+        @Override public Dimension getMaximumSize() {
+            return new Dimension(Integer.MAX_VALUE, super.getPreferredSize().height);
+        }
+
+        @Override protected void paintComponent(Graphics canvas) {
+            String text = getText();
+            if (text == null || text.isEmpty() || getWidth() <= 0) return;
+            var metrics = canvas.getFontMetrics(getFont());
+            var insets = getInsets();
+            int iconWidth = getIcon() == null ? 0 : getIcon().getIconWidth() + getIconTextGap();
+            int available = getWidth() - insets.left - insets.right - iconWidth;
+            if (metrics.stringWidth(text) <= available) {
+                super.paintComponent(canvas);
+                return;
+            }
+            if (isOpaque()) {
+                canvas.setColor(getBackground());
+                canvas.fillRect(0, 0, getWidth(), getHeight());
+            }
+            String shown = elided(text, metrics, available);
+            if (shown.isEmpty()) return;
+            var graphics = (Graphics2D) canvas.create();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                int textWidth = metrics.stringWidth(shown);
+                int x = insets.left + iconWidth;
+                if (getHorizontalAlignment() == javax.swing.SwingConstants.RIGHT) x = getWidth() - insets.right - textWidth;
+                else if (getHorizontalAlignment() == javax.swing.SwingConstants.CENTER) {
+                    x = insets.left + iconWidth + (available - textWidth) / 2;
+                }
+                int y = insets.top + (getHeight() - insets.top - insets.bottom - metrics.getHeight()) / 2 + metrics.getAscent();
+                graphics.setColor(isEnabled() ? getForeground() : UIManager.getColor("Label.disabledForeground"));
+                graphics.drawString(shown, x, y);
+            } finally {
+                graphics.dispose();
+            }
+        }
+    }
+
     static final class DeadlineCaption extends JLabel {
         private Timeline.DeadlineStatus status;
+        private boolean historical = true;
 
         DeadlineCaption(String text, int size, boolean bold, Timeline.DeadlineStatus status) {
+            this(text, size, bold, status, true);
+        }
+
+        DeadlineCaption(String text, int size, boolean bold, Timeline.DeadlineStatus status, boolean historical) {
             super(text);
             putClientProperty("html.disable", true);
             setFont(font(size, bold));
@@ -223,15 +311,24 @@ final class Theme {
                 @Override public int getIconHeight() { return 7; }
 
                 @Override public void paintIcon(Component component, Graphics canvas, int x, int y) {
-                    paintDeadlineMark((Graphics2D) canvas, DeadlineCaption.this.status, x, y, getIconWidth());
+                    paintDeadlineMark((Graphics2D) canvas, DeadlineCaption.this.status,
+                            DeadlineCaption.this.historical, x, y, getIconWidth());
                 }
             });
-            color(status);
+            color(status, historical);
         }
 
         void color(Timeline.DeadlineStatus status) {
+            color(status, historical);
+        }
+
+        void color(Timeline.DeadlineStatus status, boolean historical) {
             this.status = status;
-            setForeground(status == Timeline.DeadlineStatus.PAST ? pastCaption : MUTED);
+            this.historical = historical;
+            // Keep ordinary captions quiet; only an open overdue or soon deadline is red.
+            setForeground((status == Timeline.DeadlineStatus.URGENT
+                    || status == Timeline.DeadlineStatus.PAST && !historical) ? urgentText
+                    : status == Timeline.DeadlineStatus.PAST ? pastCaption : MUTED);
             repaint();
         }
     }
@@ -264,7 +361,11 @@ final class Theme {
         }
 
         void refresh(DeadlinePresentation.Card card, Timeline.DeadlineStatus status) {
-            heading.color(status);
+            refresh(card, status, true);
+        }
+
+        void refresh(DeadlinePresentation.Card card, Timeline.DeadlineStatus status, boolean historical) {
+            heading.color(status, historical);
             time.setText(card.time());
             remaining.setText(card.remaining());
             warning.setVisible(!card.remaining().isEmpty());
@@ -383,7 +484,7 @@ final class Theme {
 
         private void feedback() {
             var next = fill();
-            if (next.equals(target)) return;
+            if (next == null || next.equals(target)) return;
             target = next;
             if (!isShowing() || !motionEnabled()) {
                 visible = next;
@@ -440,25 +541,58 @@ final class Theme {
         private float from;
         private long duration;
         private long started;
+        private float height = 1;
+        private float heightFrom = 1;
+        private float heightTarget = 1;
+        private long heightStarted;
+        private boolean collapsing;
         private final Timer motion = new Timer(15, event -> advance());
+        private final Timer heightMotion = new Timer(15, event -> advanceHeight());
 
+        /** Grows the panel from zero height while fading in, so a disclosure never jumps. */
         void reveal() {
             reveal(.78f, MOTION_MILLIS);
         }
 
         void reveal(float initial, int milliseconds) {
-            if (!isShowing() || !motionEnabled()) return;
+            if (!isShowing() || !motionEnabled()) {
+                height = 1;
+                return;
+            }
             from = initial;
             duration = milliseconds * 1_000_000L;
             opacity = from;
             started = System.nanoTime();
+            heightFrom = 0;
+            heightTarget = 1;
+            height = 0;
+            heightStarted = System.nanoTime();
+            collapsing = false;
             motion.restart();
+            heightMotion.restart();
             repaint();
+        }
+
+        /** Shrinks to zero before the caller hides the panel, keeping the reading column calm. */
+        void collapse() {
+            if (!isShowing() || !motionEnabled()) {
+                height = 1;
+                setVisible(false);
+                return;
+            }
+            collapsing = true;
+            heightFrom = Math.max(.001f, height);
+            heightTarget = 0;
+            heightStarted = System.nanoTime();
+            heightMotion.restart();
         }
 
         void settle() {
             motion.stop();
+            heightMotion.stop();
             opacity = 1;
+            height = 1;
+            collapsing = false;
             repaint();
         }
 
@@ -466,7 +600,45 @@ final class Theme {
             float t = Math.min(1, (System.nanoTime() - started) / (float) duration);
             opacity = from + (1 - from) * (float) revealProgress(t);
             repaint();
-            if (t >= 1 || !isShowing()) settle();
+            if (t >= 1 || !isShowing()) motion.stop();
+        }
+
+        private void advanceHeight() {
+            float t = Math.min(1, (System.nanoTime() - heightStarted) / (float) (MOTION_MILLIS * 1_000_000L));
+            height = heightFrom + (heightTarget - heightFrom) * (float) revealProgress(t);
+            revalidate();
+            repaint();
+            if (getParent() != null) getParent().revalidate();
+            if (t >= 1 || !isShowing()) {
+                heightMotion.stop();
+                if (collapsing && isShowing()) {
+                    height = 1;
+                    setVisible(false);
+                    if (getParent() != null) {
+                        getParent().revalidate();
+                        getParent().repaint();
+                    }
+                }
+                collapsing = false;
+            }
+        }
+
+        @Override public Dimension getPreferredSize() {
+            var natural = super.getPreferredSize();
+            return height >= .999f ? natural
+                    : new Dimension(natural.width, Math.max(1, Math.round(natural.height * height)));
+        }
+
+        @Override public Dimension getMinimumSize() {
+            var natural = super.getMinimumSize();
+            return height >= .999f ? natural
+                    : new Dimension(natural.width, Math.max(1, Math.round(natural.height * height)));
+        }
+
+        @Override public Dimension getMaximumSize() {
+            var natural = super.getMaximumSize();
+            return height >= .999f ? natural
+                    : new Dimension(natural.width, Math.max(1, Math.round(natural.height * height)));
         }
 
         @Override public void removeNotify() {
