@@ -13,7 +13,8 @@ public final class AgendaLayoutCases {
         deepLinkLastRow();
         stableTimelineReferences();
         ringPriority();
-        System.out.println("PASS agenda reading width, centred workspace, dock clearance and stable timeline emphasis");
+        feedbackBar();
+        System.out.println("PASS agenda reading width, centred workspace, dock clearance, transient undo bar and stable timeline emphasis");
     }
 
     private static void readingWidth() {
@@ -97,6 +98,28 @@ public final class AgendaLayoutCases {
                 "the nearest deadline is marked when nothing is selected");
         check(TimelineFocus.ringPriority(false, false) == 0,
                 "an ordinary day has no emphasis ring");
+    }
+
+    private static void feedbackBar() {
+        var shortBar = AgendaLayout.feedbackBounds(720, 600, 260);
+        check(shortBar.width >= 220 && shortBar.width <= AgendaLayout.FEEDBACK_MAX_WIDTH,
+                "a short message keeps a compact bar");
+        check(shortBar.x >= 0 && shortBar.x + shortBar.width <= 720, "the bar stays inside the detail column");
+        check(shortBar.y + shortBar.height <= 600 - AgendaLayout.NAV_DOCK_CLEARANCE,
+                "the bar sits above the floating dock");
+        check(shortBar.height == AgendaLayout.FEEDBACK_HEIGHT, "the bar keeps one compact height");
+        var longBar = AgendaLayout.feedbackBounds(720, 600, 900);
+        check(longBar.width == AgendaLayout.FEEDBACK_MAX_WIDTH, "a long message is capped, not full-width");
+        check(longBar.width > shortBar.width, "a longer message may use a little more width");
+        var narrow = AgendaLayout.feedbackBounds(240, 500, 900);
+        check(narrow.width == 240 - 2 * AgendaLayout.FEEDBACK_INSET,
+                "a narrow detail column never overflows the bar");
+        var shallow = AgendaLayout.feedbackBounds(720, 120, 300);
+        check(shallow.y >= 8, "a shallow detail pane keeps the bar below its top edge");
+        check(AgendaLayout.feedbackInset(8, false) == 8, "the reading inset is unchanged when the bar is hidden");
+        check(AgendaLayout.feedbackInset(8, true)
+                        == AgendaLayout.NAV_DOCK_CLEARANCE + AgendaLayout.FEEDBACK_HEIGHT + AgendaLayout.NAV_DOCK_GAP + 4,
+                "a visible bar reserves space for itself and the dock");
     }
 
     private static void check(boolean condition, String description) {

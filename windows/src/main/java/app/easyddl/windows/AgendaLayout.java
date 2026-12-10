@@ -21,8 +21,39 @@ final class AgendaLayout {
     static final int NAV_DETAIL_BOTTOM = NAV_DOCK_OFFSET + NAV_SURFACE_MARGIN + NAV_SURFACE_HEIGHT + 2;
     /** Breathing room between an auto-revealed row and the floating surface. */
     static final int NAV_DOCK_GAP = 8;
+    /** Compact transient undo bar that never becomes a full-width banner. */
+    static final int FEEDBACK_HEIGHT = 34;
+    static final int FEEDBACK_MAX_WIDTH = 480;
+    static final int FEEDBACK_INSET = 16;
 
     private AgendaLayout() {}
+
+    /**
+     * The bar floats over the detail column, centred and above the dock. Its width stays compact
+     * so it never looks like the removed full-width header banner.
+     */
+    static java.awt.Rectangle feedbackBounds(int width, int height) {
+        return feedbackBounds(width, height, FEEDBACK_MAX_WIDTH);
+    }
+
+    /** A short message keeps a short bar; a long one is capped instead of spanning the column. */
+    static java.awt.Rectangle feedbackBounds(int width, int height, int preferredWidth) {
+        int available = Math.max(0, width - 2 * FEEDBACK_INSET);
+        int compact = Math.min(FEEDBACK_MAX_WIDTH, Math.max(220, preferredWidth));
+        int barWidth = Math.min(compact, available);
+        int x = Math.max(0, (width - barWidth) / 2);
+        int y = Math.max(8, height - NAV_DOCK_CLEARANCE - FEEDBACK_HEIGHT - NAV_DOCK_GAP);
+        return new java.awt.Rectangle(x, y, Math.max(0, barWidth), FEEDBACK_HEIGHT);
+    }
+
+    /**
+     * Bottom reading inset while the undo bar is visible. It covers the dock clearance, the bar and
+     * a gap, so source text and submit controls can always scroll clear of the floating controls.
+     */
+    static int feedbackInset(int baseBottom, boolean visible) {
+        if (!visible) return baseBottom;
+        return Math.max(baseBottom, NAV_DOCK_CLEARANCE + FEEDBACK_HEIGHT + NAV_DOCK_GAP + 4);
+    }
 
     /** Height of the floating surface that actually covers a viewport at the given bounds. */
     static int dockOcclusion(java.awt.Rectangle visible, java.awt.Rectangle dock) {

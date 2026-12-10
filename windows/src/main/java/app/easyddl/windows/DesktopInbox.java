@@ -1,5 +1,6 @@
 package app.easyddl.windows;
 
+import app.easyddl.core.ActionGuard;
 import app.easyddl.core.AgendaActivity;
 import app.easyddl.core.ChatSignupChange;
 import app.easyddl.core.AgendaUpdate;
@@ -391,7 +392,7 @@ final class DesktopInbox {
                         ? LocalSync.assignmentId(workspace, CourseLinks.assignmentKey(item.link)) : null;
                 Long target = canonical == null ? null : locations.get(canonical);
                 var destination = canonical == null ? null : active.get(canonical);
-                boolean attach = destination != null && destination.summary().kind() == Kind.HOMEWORK && !canonical.equals(link.getKey())
+                boolean attach = LocalSync.replacesDeletedHomework(link.getKey(), canonical, destination)
                         && !LocalSync.isRestoredIdentity(item.identity) && item.evidence.stream().anyMatch(source -> !source.approximate)
                         && (target == null || LocalSync.isRestoredIdentity(working.get(target).identity));
                 if (!attach) working.remove(link.getValue());
@@ -2559,12 +2560,9 @@ final class DesktopInbox {
     }
 
     boolean applyStatus(List<AgendaStatus.Target> targets, AgendaStatus edit) throws IOException {
-        if (targets.isEmpty()) return false;
+        if (!ActionGuard.stillCurrent(targets, edit::applies, target -> statusTarget(target.ref()))) return false;
         var ids = new java.util.HashSet<Long>();
-        for (var target : targets) {
-            if (!edit.applies(target) || !target.equals(statusTarget(target.ref()))) return false;
-            ids.add(target.ref().id());
-        }
+        for (var target : targets) ids.add(target.ref().id());
         setManualStatus(ids, edit.done());
         return true;
     }
@@ -2572,12 +2570,9 @@ final class DesktopInbox {
     boolean applyReminder(List<AgendaReminder.Target> targets, AgendaReminder edit) throws IOException {
         long now = System.currentTimeMillis();
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
+        if (!ActionGuard.stillCurrent(targets, edit::applies, target -> reminderTarget(target.ref(), now, roster))) return false;
         var ids = new java.util.HashSet<Long>();
-        for (var target : targets) {
-            if (!edit.applies(target) || !target.equals(reminderTarget(target.ref(), now, roster))) return false;
-            ids.add(target.ref().id());
-        }
-        if (ids.isEmpty()) return false;
+        for (var target : targets) ids.add(target.ref().id());
         var updated = items.stream().map(item -> ids.contains(item.id) ? new Item(item.id, item.kind, item.title, item.identity,
                 item.due, item.link, item.updated, item.done, item.attention, item.sample, item.amended, item.remindedFor,
                 item.evidence, item.workDetail, item.completedAt, item.submitted, item.general, edit.minutes(), item.localDeadline) : item).toList();
@@ -2585,12 +2580,13 @@ final class DesktopInbox {
         return true;
     }
 
-    List<Item> dueReminders(long now) throws IOException {
+    record DueReminder(Item item, long deadline, long at, boolean repeated) {}
+
+    List<DueReminder> dueReminders(long now) throws IOException {
         boolean scoped = itemRules.hasReminderRules();
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
         var progress = ReminderProgress.read(directory(), now);
-        var single = new java.util.LinkedHashMap<Long, Item>();
-        var multiple = new ArrayList<Item>();
+        var due = new ArrayList<DueReminder>();
         for (var item : items) {
             if (item.done || item.sample || item.attention && item.correctedDeadline() == null || item.general.allDay() != null || !visible(item)
                     || item.general.status().sourceClosed()
@@ -2600,25 +2596,32 @@ final class DesktopInbox {
             var leads = reminderLeads(item, roster, deadline);
             Long at = ReminderSchedule.pending(deadline, leads, progress.through(item.id, deadline), now);
             if (at == null || now < at) continue;
-            var reminder = withReminder(item, deadline);
-            if (leads.size() > 1) {
-                progress.record(item.id, deadline, at);
-                multiple.add(reminder);
-            } else single.put(item.id, reminder);
+            due.add(new DueReminder(item, deadline, at, leads.size() > 1));
         }
-        if (!single.isEmpty()) {
-            List<Item> checked = items.stream().map(item -> single.getOrDefault(item.id, item)).toList();
-            commit(checked, rule, feeds, nextId);
-        }
-        if (!multiple.isEmpty()) {
-            try { progress.save(now); }
-            catch (IOException unavailable) {
-                if (single.isEmpty()) throw unavailable;
-                return List.copyOf(single.values());
+        return due;
+    }
+
+    void deliverReminders(long now, java.util.function.Predicate<DueReminder> offer) throws IOException {
+        var delivered = dueReminders(now).stream().filter(offer).toList();
+        if (delivered.isEmpty()) return;
+        var single = new java.util.HashMap<Long, Long>();
+        ReminderProgress progress = null;
+        for (var reminder : delivered) {
+            if (reminder.repeated()) {
+                if (progress == null) progress = ReminderProgress.read(directory(), now);
+                progress.record(reminder.item().id(), reminder.deadline(), reminder.at());
+            } else {
+                single.put(reminder.item().id(), reminder.deadline());
             }
         }
-        multiple.addAll(single.values());
-        return multiple;
+        if (progress != null) progress.save(now);
+        if (!single.isEmpty()) {
+            var checked = items.stream().map(item -> {
+                Long deadline = single.get(item.id());
+                return deadline == null ? item : withReminder(item, deadline);
+            }).toList();
+            commit(checked, rule, feeds, nextId);
+        }
     }
 
     List<Long> reminderTimes(Item item, CourseRoster roster) {

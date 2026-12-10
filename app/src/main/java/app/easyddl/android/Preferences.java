@@ -63,6 +63,24 @@ final class Preferences {
         store.edit().putBoolean("widgetRecommendationHandled", true).apply();
     }
 
+    /** Safe resumable step for the four-point guide; written synchronously for process kills. */
+    String onboardingStep() {
+        return store.getString("onboardingStep", "");
+    }
+
+    boolean setOnboardingStep(String step) {
+        return store.edit().putString("onboardingStep", step == null ? "" : step).commit();
+    }
+
+    /** Keeps the unfinished guide resumable even after the first homework creates the inbox. */
+    boolean onboardingInProgress() {
+        return store.getBoolean("onboardingInProgress", false);
+    }
+
+    boolean setOnboardingInProgress(boolean inProgress) {
+        return store.edit().putBoolean("onboardingInProgress", inProgress).commit();
+    }
+
     Intake.Rule rule() {
         synchronized (WEB_SETTINGS) {
             var sources = fromMask(Intake.Source.class, store.getInt("sources", -1));
@@ -102,7 +120,10 @@ final class Preferences {
 
     boolean includesWeb() { return (store.getInt("sources", -1) & (1 << Intake.Source.IMPORT.ordinal())) != 0; }
 
-    <T> T withSyncSettings(java.util.concurrent.Callable<T> action) throws Exception {
+    @FunctionalInterface
+    interface SettingsAction<T, E extends Exception> { T call() throws E; }
+
+    <T, E extends Exception> T withSyncSettings(SettingsAction<T, E> action) throws E {
         synchronized (WEB_SETTINGS) { return action.call(); }
     }
 

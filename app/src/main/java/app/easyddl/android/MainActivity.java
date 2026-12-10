@@ -1,5 +1,6 @@
 package app.easyddl.android;
 
+import app.easyddl.core.ActionGuard;
 import app.easyddl.core.CustomAppearance;
 import app.easyddl.core.AgentMarkdown;
 import app.easyddl.core.UcasLecturePortal;
@@ -146,6 +147,18 @@ public final class MainActivity extends Activity {
     private static final int REMINDER_SETTINGS = 27;
     private static final int REMINDER_PERMISSION = 42;
     private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
+    private static final String INTAKE_ACTION = "intake:send";
+    private static final String INTAKE_APPLY = "intake:apply";
+    private static final long UNDO_VISIBLE_MILLIS = 8_000;
+    private final ActionGuard actions = new ActionGuard();
+    private UndoOffer undoOffer;
+    private View undoBar;
+    private Toast currentToast;
+    private final Runnable undoExpiry = () -> {
+        if (undoOffer == null) return;
+        undoOffer = null;
+        renderUndoBar();
+    };
     private final CourseMediaViews courseMedia = new CourseMediaViews(this);
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final ExecutorService draftReader = Executors.newSingleThreadExecutor();
@@ -161,7 +174,15 @@ public final class MainActivity extends Activity {
     private CourseDiscovery courseDiscovery;
     private CourseAssignmentPane assignmentPane;
     private boolean onboardingActive;
-    private boolean onboardingReplay;
+    private app.easyddl.core.OnboardingState guide;
+    private boolean guideReplay;
+    private OnboardingSpotlight guideSpotlight;
+    private boolean guidePaused;
+    private app.easyddl.core.OnboardingState.Step appliedGuideStep;
+    private boolean guideNavigating;
+    private Button firstCourseButton;
+    private Button guideWidgetButton;
+    private Button guideReminderButton;
     private CourseContentReader assignmentContent;
     private String assignmentContentAddress;
     private boolean assignmentContentNeedsLogin;
@@ -203,6 +224,7 @@ public final class MainActivity extends Activity {
     private UcasLectureReader intakeCampus;
     private long intakeGeneration;
     private IntakePreview intakePreview;
+    private View intakePreviewCard;
     private LinearLayout timeline;
     private TextView nearestDeadline;
     private List<DeadlinePresentation.Entry> activeDeadlines = List.of();
@@ -240,6 +262,7 @@ public final class MainActivity extends Activity {
     private boolean reminderPermissionRequested;
     private int itemLimit = 60;
     private int inboxScroll;
+    private boolean keyboardVisible;
 
     private record AgendaPosition(long opened, boolean settings, LocalDate day, int axis, int homeScroll,
                                   int screenScroll, int limit, long originals) {}
@@ -247,6 +270,8 @@ public final class MainActivity extends Activity {
     private record CompletionAnchor(long opened, long neighbor, int viewportY) {}
     private record IntakeAction(String label, Runnable action) {}
     private record IntakePreview(List<String> sections, IntakeExamples examples, Runnable apply) {}
+    /** A single reversible action surfaced inline for a short window after it is applied. */
+    private record UndoOffer(String message, String action, Runnable undo) {}
     private record SummaryFilePicker(SummaryAnswer answer, int generation) {}
 
     private final class SummaryAnswer {
@@ -494,11 +519,18 @@ public final class MainActivity extends Activity {
         ui = new Paper(this);
         updates = new AndroidUpdates(this, this::showUpdateIfReady);
         preferences = new Preferences(this);
-        // Only a genuinely empty install with no previous inbox should see the first-use screen.
+        // An unfinished guide outranks the inbox check so a kill mid-guide still resumes its step.
         boolean existingInbox = getDatabasePath("easyddl-inbox.db").exists();
         onboardingActive = saved != null ? saved.getBoolean("onboardingActive", false)
-                : !preferences.onboardingCompleted() && !existingInbox && Intent.ACTION_MAIN.equals(getIntent().getAction());
-        onboardingReplay = onboardingActive && saved != null && saved.getBoolean("onboardingReplay");
+                : !preferences.onboardingCompleted() && (preferences.onboardingInProgress()
+                    || !existingInbox && Intent.ACTION_MAIN.equals(getIntent().getAction()));
+        guideReplay = onboardingActive && saved != null && saved.getBoolean("onboardingReplay");
+        if (onboardingActive) {
+            if (!guideReplay) preferences.setOnboardingInProgress(true);
+            String step = saved == null ? preferences.onboardingStep() : saved.getString("onboardingStep", preferences.onboardingStep());
+            guide = new app.easyddl.core.OnboardingState(app.easyddl.core.OnboardingState.parse(
+                    step, app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK));
+        }
         store = new InboxStore(this);
         courseDrafts = new CourseSummaryDrafts(this);
         model = new ModelClient(this);
@@ -516,6 +548,9 @@ public final class MainActivity extends Activity {
                 int bottom = composing ? Math.max(bars.bottom, insets.getInsets(WindowInsets.Type.ime()).bottom) : bars.bottom;
                 view.setPadding(bars.left, bars.top, bars.right, bottom);
                 updateNavigationVisibility(insets.isVisible(WindowInsets.Type.ime()));
+                if (onboardingActive && guideSpotlight != null) {
+                    guideSpotlight.setSafeInsets(bars.left, bars.top, bars.right, bottom);
+                }
             }
             return insets;
         });
@@ -601,12 +636,37 @@ public final class MainActivity extends Activity {
         render(true);
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (isFinishing() || isDestroyed()) return;
+        if (!onboardingActive) {
+            if (hasFocus) {
+                showWidgetRecommendation();
+                showUpdateIfReady();
+            }
+            return;
+        }
+        if (!hasFocus) {
+            guidePaused = true;
+            hideGuideOverlay();
+            return;
+        }
+        // Focus returns after an in-app dialog closes; re-measure against the real state instead
+        // of guessing that the dialog advanced the guide.
+        main.post(() -> {
+            if (!onboardingActive || isFinishing() || isDestroyed()) return;
+            guidePaused = false;
+            updateGuideOverlay();
+        });
+    }
+
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         var position = recoveredView == null ? agendaPosition() : recoveredView.previous();
         out.putLong("openedId", position.opened());
         out.putBoolean("onboardingActive", onboardingActive);
-        out.putBoolean("onboardingReplay", onboardingReplay);
+        out.putBoolean("onboardingReplay", guideReplay);
+        if (guide != null) out.putString("onboardingStep", app.easyddl.core.OnboardingState.write(guide.step()));
         if (assignmentPane != null && assignmentInformation) out.putBoolean("assignmentInformation", true);
         out.putBoolean("settings", position.settings());
         out.putBoolean("sourcesOpen", sourcesOpen);
@@ -649,6 +709,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         updates.resume();
+        guidePaused = false;
         resumed = true;
         IntakeCheckAll.observe(report -> {
             if (isFinishing() || isDestroyed()) return;
@@ -667,14 +728,6 @@ public final class MainActivity extends Activity {
         if (deviceSync != null) deviceSync.restore();
     }
 
-    @Override public void onWindowFocusChanged(boolean focused) {
-        super.onWindowFocusChanged(focused);
-        if (focused) {
-            showWidgetRecommendation();
-            showUpdateIfReady();
-        }
-    }
-
     private void showUpdateIfReady() {
         if (resumed && !onboardingActive && !settingsOpen && hasWindowFocus() && !isFinishing()
                 && !isDestroyed() && widgetRecommendation == null && assignmentPane == null
@@ -683,34 +736,282 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void completeOnboarding() {
-        onboardingActive = false;
-        if (onboardingReplay) {
-            onboardingReplay = false;
-            return;
+    /** A failed durable write keeps the guide active instead of pretending setup finished. */
+    private boolean completeOnboarding() {
+        if (!guideReplay && !preferences.markOnboardingCompleted()) {
+            toast("无法保存首次使用状态，暂时不能完成引导。");
+            return false;
         }
-        if (!preferences.markOnboardingCompleted()) toast("无法保存首次使用状态，下次可能再次显示引导。");
+        if (!guideReplay) preferences.setOnboardingInProgress(false);
+        onboardingActive = false;
+        guide = null;
+        guideReplay = false;
+        hideGuideOverlay();
+        return true;
     }
 
     private void finishOnboarding(Runnable action) {
         if (!onboardingActive) return;
-        completeOnboarding();
-        checkWidgetRecommendation();
+        boolean firstUse = !guideReplay;
+        if (!completeOnboarding()) return;
         render(false);
+        if (firstUse) checkWidgetRecommendation();
         if (action != null) action.run();
         else main.post(this::showUpdateIfReady);
     }
 
-    private void replayOnboarding() {
-        onboardingReplay = true;
-        onboardingActive = true;
-        openedId = -1;
-        openItemsPage();
+    /** Demo rows are not proof: only genuinely imported items advance or count as setup. */
+    private List<InboxStore.Entry> guideItems() {
+        // Stream.toList() is API 33+; API 29 runs this on every first-use render.
+        return store.all().stream().filter(entry -> !entry.demo())
+                .collect(java.util.stream.Collectors.toList());
+    }
+
+    private app.easyddl.core.OnboardingState.Evidence guideEvidence() {
+        return new app.easyddl.core.OnboardingState.Evidence(
+                !guideItems().isEmpty(),
+                DeadlineWidget.placed(this),
+                Reminders.notificationState(this) == Reminders.NotificationState.ALLOWED);
+    }
+
+    private app.easyddl.core.OnboardingState.Summary guideSummary() {
+        var items = guideItems();
+        long nearest = Long.MAX_VALUE;
+        for (var entry : items) {
+            if (!entry.done() && entry.due() != null && entry.due() < nearest) nearest = entry.due();
+        }
+        String deadline = nearest == Long.MAX_VALUE ? "" : compactGuideDate(nearest);
+        return app.easyddl.core.OnboardingState.summarize(items.size(), deadline,
+                DeadlineWidget.placed(this),
+                Reminders.notificationState(this) == Reminders.NotificationState.ALLOWED);
+    }
+
+    /** Month/day keeps the completion line to two rows at 320dp with large fonts. */
+    private String compactGuideDate(long timestamp) {
+        String full = Reminders.date(timestamp);
+        int space = full.indexOf(' ');
+        String date = space < 0 ? full : full.substring(0, space);
+        return date.replace("月", "/").replace("日", "");
+    }
+
+    private void persistGuideStep() {
+        if (guide == null || guideReplay) return;
+        if (!preferences.setOnboardingStep(app.easyddl.core.OnboardingState.write(guide.step()))) {
+            toast("无法保存引导进度，重启后可能从更早一步继续。");
+        }
+    }
+
+    private OnboardingSpotlight guideSpotlight() {
+        if (guideSpotlight != null) return guideSpotlight;
+        guideSpotlight = new OnboardingSpotlight(this, ui, new OnboardingSpotlight.Callbacks() {
+            @Override public void back() {
+                if (guide == null) return;
+                if (guide.step() == app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK) {
+                    finishOnboarding(null);
+                    return;
+                }
+                guide.back();
+                persistGuideStep();
+                appliedGuideStep = null;
+                settingsOpen = guide.step() == app.easyddl.core.OnboardingState.Step.DESKTOP_CARD
+                        || guide.step() == app.easyddl.core.OnboardingState.Step.REMINDER;
+                render(false);
+            }
+
+            @Override public void skip() { finishOnboarding(null); }
+
+            @Override public void beforeTarget() {
+                // The real control may open an import panel, the widget picker or a system
+                // permission dialog; hide the dim layer first so nothing is stacked on it.
+                guidePaused = true;
+                hideGuideOverlay();
+                main.postDelayed(() -> {
+                    if (!onboardingActive || isFinishing() || isDestroyed() || !hasWindowFocus()) return;
+                    guidePaused = false;
+                    updateGuideOverlay();
+                }, 650);
+            }
+
+            @Override public void primary() {
+                if (guide == null) return;
+                if (guide.step() == app.easyddl.core.OnboardingState.Step.DONE) {
+                    finishOnboarding(null);
+                    return;
+                }
+                var evidence = guideEvidence();
+                if (guideReplay) guide.skip();
+                else if (!guide.advance(evidence)) guide.skip();
+                persistGuideStep();
+                appliedGuideStep = null;
+                settingsOpen = guide.step() == app.easyddl.core.OnboardingState.Step.DESKTOP_CARD
+                        || guide.step() == app.easyddl.core.OnboardingState.Step.REMINDER;
+                render(false);
+            }
+        });
+        if (guideSpotlight.getParent() == null) {
+            View content = findViewById(android.R.id.content);
+            if (content instanceof ViewGroup group) {
+                group.addView(guideSpotlight, new FrameLayout.LayoutParams(-1, -1));
+            }
+        }
+        return guideSpotlight;
+    }
+
+    private void hideGuideOverlay() {
+        if (guideSpotlight != null) guideSpotlight.pause();
+    }
+
+    /**
+     * Keeps the spotlight over the real controls. The step advances only on real evidence; a
+     * failed permission or an unplaced widget stays on its step and the completion copy says so.
+     */
+    private void updateGuideOverlay() {
+        if (!onboardingActive || guide == null || isFinishing() || isDestroyed()) {
+            hideGuideOverlay();
+            return;
+        }
+        if (guidePaused || intakePage() || openedId >= 0) {
+            hideGuideOverlay();
+            return;
+        }
+        if (!guideReplay) {
+            var next = app.easyddl.core.OnboardingState.resume(guide.step(), guideEvidence());
+            if (next != guide.step()) {
+                guide = new app.easyddl.core.OnboardingState(next);
+                persistGuideStep();
+                appliedGuideStep = null;
+            }
+        }
+        boolean wantsSettings = guide.step() == app.easyddl.core.OnboardingState.Step.DESKTOP_CARD
+                || guide.step() == app.easyddl.core.OnboardingState.Step.REMINDER;
+        if (settingsOpen != wantsSettings) {
+            if (guideNavigating) return;
+            guideNavigating = true;
+            settingsOpen = wantsSettings;
+            sourcesOpen = false;
+            intakeOpen = false;
+            openedId = -1;
+            render(false);
+            guideNavigating = false;
+            return;
+        }
+        attachGuideOverlay();
+    }
+
+    private void attachGuideOverlay() {
+        var view = guideSpotlight();
+        var step = guide.step();
+        View target = guideTarget(step);
+        view.setSafeInsets(root.getPaddingLeft(), root.getPaddingTop(), root.getPaddingRight(), root.getPaddingBottom());
+        boolean changed = appliedGuideStep != step;
+        boolean firstShow = view.getVisibility() != View.VISIBLE;
+        appliedGuideStep = step;
+        if (changed || firstShow) {
+            var summary = guideSummary();
+            String primary = guidePrimaryLabel(step);
+            switch (step) {
+                case ADD_HOMEWORK -> view.stage("添加第一份作业",
+                        "点击高亮按钮，从课程平台添加第一份作业。",
+                        target, null, false, primary);
+                case DESKTOP_CARD -> view.stage("开启桌面小组件",
+                        "点击把小组件放到桌面，未放置会写成未设置。",
+                        target, null, true, primary);
+                case REMINDER -> view.stage("设置系统提醒",
+                        "点击允许通知，到点由系统提醒；不读取群消息。",
+                        target, null, true, primary);
+                case DONE -> view.stage("最近截止",
+                        summary.completionText(),
+                        target, null, true, "完成");
+            }
+            if (firstShow) view.start();
+            else view.resume();
+        } else {
+            view.setTarget(target);
+            view.remeasure();
+        }
+        if (target != null) target.post(() -> revealGuideTarget(target));
+    }
+
+    private String guidePrimaryLabel(app.easyddl.core.OnboardingState.Step step) {
+        if (step == app.easyddl.core.OnboardingState.Step.DONE) return "完成";
+        if (guideReplay) return "继续";
+        var evidence = guideEvidence();
+        if (evidence.satisfies(step)) return "继续";
+        if (step == app.easyddl.core.OnboardingState.Step.REMINDER
+                && Reminders.notificationState(this) != Reminders.NotificationState.ALLOWED) {
+            return "暂不开启";
+        }
+        return null;
+    }
+
+    private View guideTarget(app.easyddl.core.OnboardingState.Step step) {
+        return switch (step) {
+            case ADD_HOMEWORK -> firstCourseEmpty && firstCourseButton != null
+                    ? firstCourseButton : visibleNearest();
+            case DESKTOP_CARD -> guideWidgetButton != null ? guideWidgetButton : visibleNearest();
+            case REMINDER -> guideReminderButton != null ? guideReminderButton : visibleNearest();
+            case DONE -> visibleNearest();
+        };
+    }
+
+    private View visibleNearest() {
+        if (nearestDeadline != null && nearestDeadline.getVisibility() == View.VISIBLE) {
+            return nearestDeadline;
+        }
+        if (firstCourseEmpty && firstCourseButton != null) return firstCourseButton;
+        return timeline;
+    }
+
+    private void revealGuideTarget(View target) {
+        if (scroll == null || target == null || !target.isAttachedToWindow()) return;
+        if (!(scroll.getChildAt(0) instanceof ViewGroup content)) return;
+        var bounds = new Rect();
+        target.getDrawingRect(bounds);
+        try {
+            content.offsetDescendantRectToMyCoords(target, bounds);
+        } catch (IllegalArgumentException outside) {
+            return;
+        }
+        int viewport = scroll.getHeight();
+        if (viewport <= 0) return;
+        // Absolute content coordinates make this idempotent even when several renders schedule
+        // the reveal before the previous smooth scroll finished.
+        int desiredTop = Math.max(ui.dp(16), Math.round(viewport * 0.14f));
+        int desiredScroll = Math.max(0, Math.min(bounds.top - desiredTop,
+                Math.max(0, content.getHeight() - viewport)));
+        if (Math.abs(desiredScroll - scroll.getScrollY()) > ui.dp(4)) {
+            // Position instantly, before the card is measured: a smooth scroll would keep moving
+            // the card (and its 48dp buttons) under a fast first tap.
+            scroll.scrollTo(0, desiredScroll);
+        }
+        scroll.postDelayed(() -> {
+            if (guideSpotlight != null && guideSpotlight.getVisibility() == View.VISIBLE) guideSpotlight.remeasure();
+        }, 120);
+    }
+
+    private void replayGuide() {
+        if (!onboardingActive) {
+            onboardingActive = true;
+            guideReplay = true;
+            guide = new app.easyddl.core.OnboardingState(app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK);
+            appliedGuideStep = null;
+            settingsOpen = false;
+            sourcesOpen = false;
+            intakeOpen = false;
+            openedId = -1;
+            render(false);
+        }
     }
 
     @Override protected void onPause() {
         IntakeCheckAll.clearObserver();
         if (summaryAnswer != null) summaryAnswer.persist(List.of());
+        // System permission dialogs, the widget picker and course login pause the guide instead
+        // of stacking another dim layer over them.
+        if (onboardingActive) {
+            guidePaused = true;
+            hideGuideOverlay();
+        }
         resumed = false;
         updates.pause();
         main.removeCallbacks(deadlineClock);
@@ -799,6 +1100,10 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         updates.close();
         if (feedback != null) feedback.close();
+        if (guideSpotlight != null) {
+            guideSpotlight.dispose();
+            guideSpotlight = null;
+        }
         courseMedia.close();
         cancelIntakeRequest();
         if (summaryLeavePrompt != null) summaryLeavePrompt.dismiss();
@@ -824,8 +1129,17 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (onboardingActive) {
-            finishOnboarding(null);
+        if (onboardingActive && guide != null) {
+            if (guide.step() == app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK) {
+                finishOnboarding(null);
+            } else {
+                guide.back();
+                persistGuideStep();
+                appliedGuideStep = null;
+                settingsOpen = guide.step() == app.easyddl.core.OnboardingState.Step.DESKTOP_CARD
+                        || guide.step() == app.easyddl.core.OnboardingState.Step.REMINDER;
+                render(false);
+            }
             return;
         }
         confirmAssignmentLeave(this::goBack);
@@ -990,57 +1304,128 @@ public final class MainActivity extends Activity {
         restoreScroll = previous.screenScroll();
     }
 
+    private static String completionLabel(boolean done) {
+        return done ? "恢复待处理" : "标记已处理";
+    }
+
+    /**
+     * Completes or restores the open item through the shared status action, so the fresh read and
+     * stale check are the same as batch processing. The button reports a busy state before the
+     * synchronous local write, and the applied change offers a single undo that re-reads targets.
+     */
+    private void toggleStatus(InboxStore.Entry entry, Button button) {
+        boolean done = !entry.done();
+        String key = "status:" + entry.id();
+        if (!actions.begin(key)) return;
+        var edit = new AgendaStatus(done, null);
+        var ref = store.itemRef(entry.id());
+        var target = ref == null ? null : store.statusTarget(ref);
+        if (target == null || !edit.applies(target)) {
+            actions.end(key);
+            toast(AgendaSelection.STALE);
+            return;
+        }
+        button.setEnabled(false);
+        button.setText(done ? "正在标记…" : "正在恢复…");
+        boolean failed = false;
+        boolean applied = false;
+        try { applied = store.applyStatus(List.of(target), edit); }
+        catch (RuntimeException unavailable) { failed = true; }
+        finally { actions.end(key); }
+        if (!applied) {
+            button.setEnabled(true);
+            button.setText(completionLabel(!done));
+            toast(failed ? "无法保存这次更改，请重试。" : AgendaSelection.STALE);
+            return;
+        }
+        var undoRefs = List.of(target.ref());
+        if (done && updatePosition == null) {
+            var anchor = recoveredView == null && completionAnchor != null && completionAnchor.opened() == entry.id()
+                    ? completionAnchor : null;
+            openedId = -1;
+            render(false, anchor);
+        } else {
+            render(!done);
+        }
+        offerUndo(edit.applied(1), edit.undoLabel(), () -> undoStatus(undoRefs, edit));
+    }
+
+    /** Undo re-projects the current targets; the preview's old snapshots are never reused. */
+    private void undoStatus(List<AgendaSelection.Ref> refs, AgendaStatus edit) {
+        String key = "undo:status";
+        if (!actions.begin(key)) return;
+        try {
+            var reverse = edit.reverse();
+            var fresh = new ArrayList<AgendaStatus.Target>();
+            for (var ref : refs) {
+                var target = store.statusTarget(ref);
+                if (target != null && reverse.applies(target)) fresh.add(target);
+            }
+            if (fresh.isEmpty() || !store.applyStatus(fresh, reverse)) {
+                dismissUndo();
+                toast(AgendaSelection.STALE);
+                return;
+            }
+            dismissUndo();
+            toast(reverse.undoApplied(fresh.size()));
+            render(true);
+        } catch (RuntimeException unavailable) {
+            toast("无法保存这次更改，请重试。");
+        } finally {
+            actions.end(key);
+        }
+    }
+
+    private void offerUndo(String message, String action, Runnable undo) {
+        undoOffer = new UndoOffer(message, action, undo);
+        main.removeCallbacks(undoExpiry);
+        main.postDelayed(undoExpiry, UNDO_VISIBLE_MILLIS);
+        renderUndoBar();
+    }
+
+    private void dismissUndo() {
+        main.removeCallbacks(undoExpiry);
+        undoOffer = null;
+        renderUndoBar();
+    }
+
+    private void renderUndoBar() {
+        if (undoBar != null) {
+            if (undoBar.getParent() == root) root.removeView(undoBar);
+            undoBar = null;
+        }
+        var offer = undoOffer;
+        if (offer == null || root == null) return;
+        var bar = ui.row();
+        bar.setPadding(ui.dp(16), ui.dp(4), ui.dp(8), ui.dp(4));
+        bar.setBackgroundColor(ui.colors.surface());
+        bar.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        ui.weight(bar, ui.text(offer.message(), 13, ui.colors.ink(), false));
+        var undo = ui.button(offer.action(), true, view -> {
+            var current = undoOffer;
+            if (current == null) return;
+            dismissUndo();
+            current.undo().run();
+        });
+        undo.setMinimumWidth(ui.dp(72));
+        ui.marginButton(bar, undo);
+        var footer = ui.column();
+        footer.setBackgroundColor(ui.colors.surface());
+        ui.line(footer, 0);
+        footer.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+        undoBar = footer;
+        footer.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
+        int index = bottomNavigation != null && bottomNavigation.getParent() == root
+                ? root.indexOfChild(bottomNavigation) : root.getChildCount();
+        root.addView(footer, Math.max(0, index));
+        ui.reveal(footer, 4);
+    }
+
     private void render(boolean keepScroll) {
         render(keepScroll, null);
     }
 
-    private void renderOnboarding() {
-        bottomNavigation = null;
-        sourceNav = null;
-        activeNav = null;
-        nearestDeadline = null;
-        detailDeadlineCard = null;
-        queryReturnButton = null;
-        timeline = null;
-        dateTail = null;
-        dateLayout = null;
-        scroll = null;
-        root.removeAllViews();
-
-        var page = ui.column();
-        page.setPadding(ui.dp(28), ui.dp(72), ui.dp(28), ui.dp(32));
-
-        var heading = ui.text("把作业截止时间集中到一处", DETAIL_TITLE_SIZE, ui.colors.ink(), DETAIL_TITLE_WEIGHT);
-        heading.setGravity(Gravity.START);
-        ui.heading(heading);
-        ui.add(page, heading, 0);
-
-        var explanation = ui.text("从课程平台、QQ / 微信通知或粘贴内容添加；截止前会在手机通知提醒，也能在桌面小组件查看。",
-                BODY_TEXT_SIZE, ui.colors.body(), false);
-        explanation.setGravity(Gravity.START);
-        ui.add(page, explanation, 10);
-
-        ui.add(page, ui.button("连接课程平台", true,
-                () -> finishOnboarding(() -> addCourseHomework(IntakeConnections.Course.CHOOSE))), 36);
-        ui.add(page, ui.button("粘贴文字或链接", false,
-                () -> finishOnboarding(() -> importDialog("", ""))), 10);
-        ui.add(page, ui.button("读取 QQ / 微信通知", false, () -> finishOnboarding(this::enableCapture)), 10);
-
-        var later = ui.quietButton("稍后再设置", () -> finishOnboarding(null));
-        ui.add(page, later, 18);
-
-        scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.setClipToPadding(false);
-        scroll.addView(centeredColumn(page, 420));
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-    }
-
     private void render(boolean keepScroll, CompletionAnchor anchor) {
-        if (onboardingActive) {
-            renderOnboarding();
-            return;
-        }
         dates.clear();
         displays.clear();
         itemRules = preferences.itemRules();
@@ -1157,7 +1542,13 @@ public final class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         if (assignmentPane != null && !assignmentInformation) scroll.setVisibility(View.GONE);
-        if (home) scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> inboxScroll = y);
+        scroll.setOnScrollChangeListener((view, x, y, beforeX, beforeY) -> {
+            if (home) inboxScroll = y;
+            // Keep the spotlight hole glued to the real control while the reveal scroll moves.
+            if (onboardingActive && guideSpotlight != null && guideSpotlight.getVisibility() == View.VISIBLE) {
+                guideSpotlight.remeasure();
+            }
+        });
         if (reading) scroll.setBackgroundColor(ui.colors.surface());
         scroll.addView(contents, new ScrollView.LayoutParams(-1, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -1197,6 +1588,8 @@ public final class MainActivity extends Activity {
         ScrollView target = scroll;
         if (focusedAnswer != null && focusedAnswer.isShown()) focusedAnswer.requestFocus();
         root.requestApplyInsets();
+        renderUndoBar();
+        updateGuideOverlay();
         if (anchor != null) restoreCompletedListPosition(target, anchor, oldY);
         else if (oldY > 0) target.post(() -> target.scrollTo(0, oldY));
     }
@@ -1229,6 +1622,8 @@ public final class MainActivity extends Activity {
     }
 
     private void updateNavigationVisibility(boolean keyboardVisible) {
+        this.keyboardVisible = keyboardVisible;
+        if (undoBar != null) undoBar.setVisibility(keyboardVisible ? View.GONE : View.VISIBLE);
         if (bottomNavigation == null) return;
         int visibility = keyboardVisible && intakePage() ? View.GONE : View.VISIBLE;
         if (bottomNavigation.getVisibility() != visibility) bottomNavigation.setVisibility(visibility);
@@ -1421,11 +1816,18 @@ public final class MainActivity extends Activity {
             toast("请先输入答案或添加附件。");
             return;
         }
+        String key = "answer:" + answer.id + ":" + action;
+        if (!actions.begin(key)) return;
         if (action.equals("submit")) {
-            new AlertDialog.Builder(this).setTitle("提交作业").setMessage("提交这份作业？")
+            var confirm = new AlertDialog.Builder(this).setTitle("提交作业").setMessage("提交这份作业？")
                     .setNegativeButton("取消", null).setPositiveButton("提交", (dialog, which) ->
-                            sendAssignment(entry, answer, pending, action)).show();
-        } else sendAssignment(entry, answer, pending, action);
+                            sendAssignment(entry, answer, pending, action)).create();
+            confirm.setOnDismissListener(dialog -> actions.end(key));
+            confirm.show();
+            return;
+        }
+        try { sendAssignment(entry, answer, pending, action); }
+        finally { actions.end(key); }
     }
 
     private void sendAssignment(InboxStore.Entry entry, SummaryAnswer answer, CourseSummaryDrafts.Answer pending, String action) {
@@ -1549,9 +1951,8 @@ public final class MainActivity extends Activity {
                     if (pendingAxisPosition != null) pendingAxisPosition.run();
                 });
         dateScroll.setHorizontalScrollBarEnabled(false);
-        dateScroll.setHorizontalFadingEdgeEnabled(true);
-        dateScroll.setFadingEdgeLength(ui.dp(18));
         dateScroll.setContentDescription("横向日期时间轴");
+        dateScroll.setEdgeFadeColor(ui.colors.paper());
         dateScroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> {
             if (dateScroll != view || pendingAxisPosition != null) return;
             axisScroll = x;
@@ -1863,6 +2264,35 @@ public final class MainActivity extends Activity {
                 String message = recoveredView != null ? AgendaSelection.RECOVERED_MISSING
                         : source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
                 ui.add(empty, ui.text(message, 15, ui.colors.muted(), false), 0);
+                var recovery = ui.actionRow();
+                if (recoveredView != null) {
+                    recovery.addView(ui.button("返回事项", false, () -> {
+                        restoreAgendaPosition();
+                        navigate();
+                    }));
+                }
+                if (!needle.isEmpty()) {
+                    recovery.addView(ui.button("清除搜索", false, () -> {
+                        query = "";
+                        itemLimit = 60;
+                        render(false);
+                    }));
+                }
+                if (source != null) {
+                    recovery.addView(ui.button("清除来源筛选", false, () -> {
+                        source = null;
+                        itemLimit = 60;
+                        render(false);
+                    }));
+                }
+                if (dayFilter != null) {
+                    recovery.addView(ui.button("显示全部日期", false, () -> {
+                        dayFilter = null;
+                        itemLimit = 60;
+                        render(false);
+                    }));
+                }
+                if (recovery.getChildCount() > 0) ui.add(empty, recovery, 10);
             }
             ui.add(timeline, empty, 8);
             return;
@@ -1893,16 +2323,19 @@ public final class MainActivity extends Activity {
     private void showFirstCourse(LinearLayout empty) {
         var next = courses.firstImport(preferences.rule());
         if (next == null) {
-            ui.add(empty, ui.button("汇入课程作业", true, () -> addCourseHomework(IntakeConnections.Course.CHOOSE)), 0);
+            firstCourseButton = ui.button("汇入课程作业", true,
+                    () -> addCourseHomework(IntakeConnections.Course.CHOOSE));
+            ui.add(empty, firstCourseButton, 0);
             ui.add(empty, ui.button(InstructionPlan.TRY_EXAMPLE, false,
                     () -> composeInstruction(null, null, InstructionPlan.INTAKE_EXAMPLE)), 8);
             return;
         }
         if (!next.detail().isEmpty()) ui.add(empty, ui.text(next.detail(), 14, ui.colors.muted(), false), 0);
-        ui.add(empty, ui.button(next.action(), true, () -> {
+        firstCourseButton = ui.button(next.action(), true, () -> {
             if (CourseSync.selectedImportProvider(preferences.rule()) == next.provider()) LinkRouter.connect(this, next.provider());
             else renderTimeline();
-        }), next.detail().isEmpty() ? 0 : 7);
+        });
+        ui.add(empty, firstCourseButton, next.detail().isEmpty() ? 0 : 7);
     }
 
     private HomeworkDates.Date recoveredDate(InboxStore.Entry item) {
@@ -2150,7 +2583,7 @@ public final class MainActivity extends Activity {
     }
 
     private void addAxisView(View view, int x, int y, int width, int height) {
-        var bounds = new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.LEFT);
+        var bounds = new FrameLayout.LayoutParams(width, height, Gravity.TOP | Gravity.START);
         bounds.setMargins(x, y, 0, 0);
         dateStrip.addView(view, bounds);
     }
@@ -2236,7 +2669,9 @@ public final class MainActivity extends Activity {
         String title = title(item);
         var text = ui.text(Timeline.previewTitle(item.kind(), title, item.general().articleDecision() && title.equals(item.title())),
                 ITEM_TITLE_SIZE, ui.colors.ink(), ITEM_TITLE_WEIGHT);
-        text.setMaxLines(2);
+        // The axis is a scrolling rail, not a reading column: one line with an ellipsis avoids the
+        // orphan character ("…报/名") that a second line leaves at the viewport edge.
+        text.setSingleLine(true);
         text.setIncludeFontPadding(false);
         text.setLineSpacing(0, 1);
         text.setEllipsize(TextUtils.TruncateAt.END);
@@ -2584,17 +3019,9 @@ public final class MainActivity extends Activity {
         LinearLayout actions = ui.row();
         Button completionAction = null;
         if (!entry.general().status().sourceClosed() && !entry.submitted()) {
-            completionAction = ui.button(entry.done() ? "恢复待处理" : "标记已处理", false, () -> confirmAssignmentLeave(() -> {
-                store.setDone(entry.id(), !entry.done());
-                if (!entry.done() && updatePosition == null) {
-                    var anchor = recoveredView == null && completionAnchor != null && completionAnchor.opened() == entry.id()
-                            ? completionAnchor : null;
-                    openedId = -1;
-                    render(false, anchor);
-                } else {
-                    render(entry.done());
-                }
-            }));
+            var doneButton = ui.button(completionLabel(entry.done()), false, (View.OnClickListener) null);
+            doneButton.setOnClickListener(view -> confirmAssignmentLeave(() -> toggleStatus(entry, doneButton)));
+            completionAction = doneButton;
             ui.weight(actions, completionAction);
         }
         var more = moreButton("更多事项操作", menu -> {
@@ -2995,15 +3422,17 @@ public final class MainActivity extends Activity {
             default -> { reminderStatus = "提醒通知状态待确认"; reminderAction = "检查通知设置"; }
         }
         ui.add(rules, ui.text(reminderStatus, CAPTION_SIZE, ui.colors.muted(), false), 4);
-        ui.add(rules, ui.actionRow(ui.quietButton(reminderAction, this::requestReminderPermission)), 4);
+        guideReminderButton = ui.quietButton(reminderAction, this::requestReminderPermission);
+        ui.add(rules, ui.actionRow(guideReminderButton), 4);
         ui.add(rulesSection, rules, SPACING_SMALL);
 
         ui.add(devicesSection, settingsHeading("设备与同步", 17), 0);
         if (deviceSync != null) SyncSettings.add(this, ui, devicesSection, deviceSync);
         var widget = ui.panel(ui.colors.surface());
         ui.add(widget, settingsHeading(getString(R.string.deadline_widget_title), BODY_SIZE), 0);
-        ui.add(widget, ui.actionRow(ui.button(getString(DeadlineWidget.placed(this) ? R.string.deadline_widget_view_setup : R.string.deadline_widget_setup),
-                false, () -> DeadlineWidgetSetup.show(this, ui))), 4);
+        guideWidgetButton = ui.button(getString(DeadlineWidget.placed(this) ? R.string.deadline_widget_view_setup : R.string.deadline_widget_setup),
+                false, () -> DeadlineWidgetSetup.show(this, ui));
+        ui.add(widget, ui.actionRow(guideWidgetButton), 4);
         ui.add(devicesSection, widget, SPACING_SMALL);
 
         ui.add(modelsSection, settingsHeading("模型", 17), 0);
@@ -3023,7 +3452,7 @@ public final class MainActivity extends Activity {
         ui.add(tools, ui.actionRow(ui.button("体验示例", false, this::loadDemo), ui.quietButton("清除示例", () -> {
             store.deleteDemo();
             toast("示例已清除");
-        }), ui.quietButton("使用引导", this::replayOnboarding)), 5);
+        }), ui.quietButton("使用引导", this::replayGuide)), 5);
         ui.add(body, tools, SPACING_SMALL);
         var version = ui.text("EasyDDL · Android " + BuildConfig.VERSION_NAME, CAPTION_SIZE, ui.colors.muted(), false);
         version.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -3095,7 +3524,8 @@ public final class MainActivity extends Activity {
         for (var choice : choices) {
             var label = ui.text(choice.label, CAPTION_SIZE, ui.colors.body(), choice == current);
             label.setGravity(Gravity.CENTER);
-            label.setMinimumHeight(ui.dp(36));
+            label.setMinimumHeight(ui.dp(48));
+            label.setGravity(Gravity.CENTER);
             label.setOnClickListener(view -> slider.setProgress(choice.ordinal()));
             ui.weight(names, label);
         }
@@ -3316,6 +3746,7 @@ public final class MainActivity extends Activity {
     }
 
     private void cancelIntakeRequest() {
+        actions.end(INTAKE_ACTION);
         if (intakeCampus != null) {
             intakeCampus.cancel();
             intakeCampus = null;
@@ -3346,6 +3777,7 @@ public final class MainActivity extends Activity {
 
     private void intake(LinearLayout body) {
         intakeExampleOptions = null;
+        intakePreviewCard = null;
         var turns = intakeConversation.turns();
         var preview = intakePreview;
         if (turns.isEmpty()) {
@@ -3378,10 +3810,14 @@ public final class MainActivity extends Activity {
         for (var action : intakeActions) addIntakeAction(body, ui.quietButton(action.label(), action.action()), 2);
         if (preview != null) {
             var card = ui.panel(ui.colors.surface());
-            var heading = ui.text("规则预览", 16, ui.colors.ink(), true);
+            intakePreviewCard = card;
+            var heading = ui.text("规则预览 · 尚未应用", 16, ui.colors.ink(), true);
             ui.heading(heading);
             ui.add(card, heading, 0);
-            addIntakeRules(card, preview.sections(), preview.examples());
+            var status = ui.text("当前设置保持不变。返回修改会保留草稿；确认后才会生效。",
+                    12, ui.colors.muted(), false);
+            status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            ui.add(card, status, 4);
             var actions = ui.row();
             actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             actions.addView(ui.quietButton("继续调整", () -> {
@@ -3398,6 +3834,7 @@ public final class MainActivity extends Activity {
                 preview.apply().run();
             }));
             ui.add(card, actions, SPACING_SMALL);
+            addIntakeRules(card, preview.sections(), preview.examples());
             ui.add(body, card, SPACING_MEDIUM);
             addIntakeSamples(body, preview.examples());
         }
@@ -3491,6 +3928,7 @@ public final class MainActivity extends Activity {
         input.setContentDescription("汇入要求");
         input.setBackgroundColor(android.graphics.Color.TRANSPARENT);
         input.setPaddingRelative(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(5));
+        input.setMinimumHeight(ui.dp(48));
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(1000)});
         input.setMinLines(1);
         input.setMaxLines(4);
@@ -3603,6 +4041,16 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** Bring the preview heading and its first summary into view instead of landing at the buttons. */
+    private void revealIntakePreview() {
+        var card = intakePreviewCard;
+        if (card == null) return;
+        main.post(() -> {
+            if (!intakePage() || card != intakePreviewCard || card.getParent() == null) return;
+            card.requestRectangleOnScreen(new android.graphics.Rect(0, 0, card.getWidth(), Math.min(card.getHeight(), ui.dp(360))), true);
+        });
+    }
+
     private void addIntakeSuggestion(LinearLayout body, IntakeFeedback.Suggestion suggestion) {
         var card = ui.panel(ui.colors.surface());
         ui.add(card, ui.text(suggestion.message(), 13, ui.colors.muted(), false), 0);
@@ -3623,63 +4071,72 @@ public final class MainActivity extends Activity {
             input.setError("请输入 1 至 1000 字的汇入要求。");
             return;
         }
-        hideIntakeKeyboard();
-        intakeConversation.send(phrase);
-        intakeReplyExpected = true;
-        intakeDraft = "";
-        intakeMessage = "";
-        intakeNeedsModel = false;
-        intakeActions = List.of();
-        intakePreview = null;
-        if (handleIntakeExample(phrase)) return;
-        if (!remote) {
-            var lecture = UcasLecturePortal.local(phrase);
-            if (lecture != null) {
-                readCampusLectures(lecture, false, null);
+        if (!actions.begin(INTAKE_ACTION)) return;
+        boolean handedOff = false;
+        try {
+            hideIntakeKeyboard();
+            intakeConversation.send(phrase);
+            intakeReplyExpected = true;
+            intakeDraft = "";
+            intakeMessage = "";
+            intakeNeedsModel = false;
+            intakeActions = List.of();
+            intakePreview = null;
+            if (handleIntakeExample(phrase)) return;
+            if (!remote) {
+                var lecture = UcasLecturePortal.local(phrase);
+                if (lecture != null) {
+                    handedOff = true;
+                    readCampusLectures(lecture, false, null);
+                    return;
+                }
+            }
+            if (!remote && CustomAppearance.requested(phrase)) {
+                intakeReply("开启 Agent 后，可以在这里调整外观。", model.configuration().url().isEmpty()
+                        ? List.of(new IntakeAction("配置模型", () -> openIntakeModelSettings(true))) : List.of());
                 return;
             }
-        }
-        if (!remote && CustomAppearance.requested(phrase)) {
-            intakeReply("开启 Agent 后，可以在这里调整外观。", model.configuration().url().isEmpty()
-                    ? List.of(new IntakeAction("配置模型", () -> openIntakeModelSettings(true))) : List.of());
-            return;
-        }
-        if (openLocalIntakeAction(phrase, null, () -> {
-            render(true);
-            followIntakeEnd();
-        })) return;
-        try {
-            var proposal = prepareInstruction(phrase, null, null, remote);
-            if (!remote) {
-                var present = proposal.call();
+            if (openLocalIntakeAction(phrase, null, () -> {
                 render(true);
                 followIntakeEnd();
-                present.run();
-                return;
-            }
-            long request = ++intakeGeneration;
-            intakeRequest = executor.submit(() -> {
-                Runnable present = null;
-                Exception error = null;
-                try { present = proposal.call(); }
-                catch (Exception failure) { error = failure; }
-                var result = present;
-                var failure = error;
-                main.post(() -> {
-                    if (request != intakeGeneration || isFinishing() || isDestroyed() || !intakePage()) return;
-                    intakeRequest = null;
-                    if (failure != null) showIntakeError(failure);
-                    else {
-                        render(true);
-                        followIntakeEnd();
-                        result.run();
-                    }
+            })) return;
+            try {
+                var proposal = prepareInstruction(phrase, null, null, remote);
+                if (!remote) {
+                    var present = proposal.call();
+                    render(true);
+                    followIntakeEnd();
+                    present.run();
+                    return;
+                }
+                long request = ++intakeGeneration;
+                handedOff = true;
+                intakeRequest = executor.submit(() -> {
+                    Runnable present = null;
+                    Exception error = null;
+                    try { present = proposal.call(); }
+                    catch (Exception failure) { error = failure; }
+                    var result = present;
+                    var failure = error;
+                    main.post(() -> {
+                        actions.end(INTAKE_ACTION);
+                        if (request != intakeGeneration || isFinishing() || isDestroyed() || !intakePage()) return;
+                        intakeRequest = null;
+                        if (failure != null) showIntakeError(failure);
+                        else {
+                            render(true);
+                            followIntakeEnd();
+                            result.run();
+                        }
+                    });
                 });
-            });
-            render(true);
-            followIntakeEnd();
-        } catch (Exception failure) {
-            showIntakeError(failure);
+                render(true);
+                followIntakeEnd();
+            } catch (Exception failure) {
+                showIntakeError(failure);
+            }
+        } finally {
+            if (!handedOff) actions.end(INTAKE_ACTION);
         }
     }
 
@@ -3710,6 +4167,7 @@ public final class MainActivity extends Activity {
         intakeActions = List.of();
         intakeCampus = new UcasLectureReader(this, main, interactive, request, (state, pages) -> {
             intakeCampus = null;
+            actions.end(INTAKE_ACTION);
             if (!intakePage() || isFinishing() || isDestroyed()) return;
             if (state == UcasLectureReader.State.LOGIN) {
                 campusReply("登录国科大选课系统后继续查询" + request.label() + "。", followUp,
@@ -5880,11 +6338,14 @@ public final class MainActivity extends Activity {
 
     private void previewStatus(AgendaStatus edit, List<AgendaStatus.Target> targets) {
         var rows = new ArrayList<String>();
+        var refs = new ArrayList<AgendaSelection.Ref>();
         for (var target : targets) {
             rows.add(agendaItemTitle(target) + (target.due() == null ? "" : " · " + Reminders.date(target.due()))
                     + (target.sample() ? " · 示例" : ""));
+            refs.add(target.ref());
         }
-        previewAgendaAction("处理事项", edit.description(), rows, edit.description(), edit.applied(targets.size()), () -> {
+        String applied = edit.applied(targets.size());
+        previewAgendaAction("处理事项", edit.description(), rows, edit.description(), applied, () -> {
             if (!store.applyStatus(targets, edit)) return false;
             openedId = -1;
             dayFilter = null;
@@ -5892,11 +6353,16 @@ public final class MainActivity extends Activity {
             inboxScroll = 0;
             render(false);
             return true;
-        });
+        }, () -> offerUndo(applied, edit.undoLabel(), () -> undoStatus(refs, edit)));
     }
 
     private void previewAgendaAction(String heading, String description, List<String> rows, String confirm, String success,
                                      java.util.function.BooleanSupplier apply) {
+        previewAgendaAction(heading, description, rows, confirm, success, apply, null);
+    }
+
+    private void previewAgendaAction(String heading, String description, List<String> rows, String confirm, String success,
+                                     java.util.function.BooleanSupplier apply, Runnable appliedAction) {
         var body = dialogContent();
         ui.add(body, ui.text(description + " · " + rows.size() + " 项", 14, ui.colors.ink(), true), 0);
         for (String row : rows) ui.add(body, ui.text(row, 14, ui.colors.ink(), false), 7);
@@ -5904,7 +6370,8 @@ public final class MainActivity extends Activity {
                 .setPositiveButton(confirm, (dialog, action) -> {
                     try {
                         if (!apply.getAsBoolean()) { toast(AgendaSelection.STALE); return; }
-                        toast(success);
+                        if (appliedAction != null) appliedAction.run();
+                        else toast(success);
                     } catch (RuntimeException unavailable) { toast("无法保存这次更改，请重试。"); }
                 }).show();
     }
@@ -6142,6 +6609,7 @@ public final class MainActivity extends Activity {
         if (intakePage() && sample == null && original == null) {
             intakePreview = new IntakePreview(List.copyOf(sections), examples, () -> applyIntakePlan(plan, setup, course, apps));
             intakeReply(INTAKE_PREVIEW_READY, List.of());
+            revealIntakePreview();
             return;
         }
         var dialog = intakeReview(heading, String.join("\n\n", sections), examples)
@@ -6173,6 +6641,7 @@ public final class MainActivity extends Activity {
 
     private void applyIntakePlan(InstructionPlan plan, IntakeConnections.Setup setup, IntakeConnections.Course course,
                                  List<AppNotice.Change> apps, java.util.function.BooleanSupplier evidenceCurrent) {
+        if (!actions.begin(INTAKE_APPLY)) return;
         executor.execute(() -> {
             try {
                 if (evidenceCurrent != null && !evidenceCurrent.getAsBoolean()) {
@@ -6209,6 +6678,8 @@ public final class MainActivity extends Activity {
                     finishIntakePreview("无法保存规则，请重试。");
                     toast("无法保存规则，请重试。");
                 });
+            } finally {
+                actions.end(INTAKE_APPLY);
             }
         });
     }
@@ -6785,7 +7256,7 @@ public final class MainActivity extends Activity {
         CheckBox check = new CheckBox(this);
         check.setText(label);
         check.setChecked(selected);
-        check.setMinHeight(ui.dp(44));
+        check.setMinHeight(ui.dp(48));
         return check;
     }
 
@@ -6807,6 +7278,9 @@ public final class MainActivity extends Activity {
     }
 
     private void toast(String message) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+        // Replace the previous short status so an undo result never sits behind a stale "done" toast.
+        if (currentToast != null) currentToast.cancel();
+        currentToast = Toast.makeText(this, message, Toast.LENGTH_SHORT);
+        currentToast.show();
     }
 }

@@ -143,7 +143,7 @@ final class WindowsUpdates implements AutoCloseable {
         layer.repaint();
     }
 
-    private void hideNotice() {
+    void hideNotice() {
         noticeTimeout.stop();
         if (notice == null) return;
         var layer = frame.getLayeredPane();

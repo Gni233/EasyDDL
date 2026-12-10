@@ -1,5 +1,5 @@
 <resources>
-    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+    <style name="AppThemeBase" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorAccent">@color/easyddl_focus</item>
         <item name="android:colorBackground">@color/easyddl_paper</item>
         <item name="android:colorBackgroundFloating">@color/easyddl_surface</item>
@@ -7,11 +7,11 @@
         <item name="android:statusBarColor">@color/easyddl_paper</item>
         <item name="android:navigationBarColor">@color/light_navigation_bar</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
         <item name="android:fontFamily">sans</item>
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:scrollbarThumbVertical">@drawable/paper_scroll_thumb</item>
     </style>
+    <style name="AppTheme" parent="AppThemeBase" />
     <style name="IntakeDialogMotion">
         <item name="android:windowEnterAnimation">@anim/intake_enter</item>
         <item name="android:windowExitAnimation">@anim/intake_exit</item>

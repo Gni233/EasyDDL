@@ -484,7 +484,7 @@ final class Theme {
 
         private void feedback() {
             var next = fill();
-            if (next.equals(target)) return;
+            if (next == null || next.equals(target)) return;
             target = next;
             if (!isShowing() || !motionEnabled()) {
                 visible = next;
@@ -541,25 +541,58 @@ final class Theme {
         private float from;
         private long duration;
         private long started;
+        private float height = 1;
+        private float heightFrom = 1;
+        private float heightTarget = 1;
+        private long heightStarted;
+        private boolean collapsing;
         private final Timer motion = new Timer(15, event -> advance());
+        private final Timer heightMotion = new Timer(15, event -> advanceHeight());
 
+        /** Grows the panel from zero height while fading in, so a disclosure never jumps. */
         void reveal() {
             reveal(.78f, MOTION_MILLIS);
         }
 
         void reveal(float initial, int milliseconds) {
-            if (!isShowing() || !motionEnabled()) return;
+            if (!isShowing() || !motionEnabled()) {
+                height = 1;
+                return;
+            }
             from = initial;
             duration = milliseconds * 1_000_000L;
             opacity = from;
             started = System.nanoTime();
+            heightFrom = 0;
+            heightTarget = 1;
+            height = 0;
+            heightStarted = System.nanoTime();
+            collapsing = false;
             motion.restart();
+            heightMotion.restart();
             repaint();
+        }
+
+        /** Shrinks to zero before the caller hides the panel, keeping the reading column calm. */
+        void collapse() {
+            if (!isShowing() || !motionEnabled()) {
+                height = 1;
+                setVisible(false);
+                return;
+            }
+            collapsing = true;
+            heightFrom = Math.max(.001f, height);
+            heightTarget = 0;
+            heightStarted = System.nanoTime();
+            heightMotion.restart();
         }
 
         void settle() {
             motion.stop();
+            heightMotion.stop();
             opacity = 1;
+            height = 1;
+            collapsing = false;
             repaint();
         }
 
@@ -567,7 +600,45 @@ final class Theme {
             float t = Math.min(1, (System.nanoTime() - started) / (float) duration);
             opacity = from + (1 - from) * (float) revealProgress(t);
             repaint();
-            if (t >= 1 || !isShowing()) settle();
+            if (t >= 1 || !isShowing()) motion.stop();
+        }
+
+        private void advanceHeight() {
+            float t = Math.min(1, (System.nanoTime() - heightStarted) / (float) (MOTION_MILLIS * 1_000_000L));
+            height = heightFrom + (heightTarget - heightFrom) * (float) revealProgress(t);
+            revalidate();
+            repaint();
+            if (getParent() != null) getParent().revalidate();
+            if (t >= 1 || !isShowing()) {
+                heightMotion.stop();
+                if (collapsing && isShowing()) {
+                    height = 1;
+                    setVisible(false);
+                    if (getParent() != null) {
+                        getParent().revalidate();
+                        getParent().repaint();
+                    }
+                }
+                collapsing = false;
+            }
+        }
+
+        @Override public Dimension getPreferredSize() {
+            var natural = super.getPreferredSize();
+            return height >= .999f ? natural
+                    : new Dimension(natural.width, Math.max(1, Math.round(natural.height * height)));
+        }
+
+        @Override public Dimension getMinimumSize() {
+            var natural = super.getMinimumSize();
+            return height >= .999f ? natural
+                    : new Dimension(natural.width, Math.max(1, Math.round(natural.height * height)));
+        }
+
+        @Override public Dimension getMaximumSize() {
+            var natural = super.getMaximumSize();
+            return height >= .999f ? natural
+                    : new Dimension(natural.width, Math.max(1, Math.round(natural.height * height)));
         }
 
         @Override public void removeNotify() {

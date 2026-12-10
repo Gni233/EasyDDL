@@ -17,6 +17,16 @@ public final class OnboardingStateCases {
         check(!new OnboardingState(upgraded).shouldShow(true), "an existing inbox never shows the guide");
         check(!new OnboardingState(upgraded).shouldShow(false), "the inbox file itself suppresses the guide");
 
+        Path interrupted = Files.createDirectory(root.resolve("interrupted"));
+        var resume = new OnboardingState(interrupted);
+        resume.markStarted();
+        Files.writeString(interrupted.resolve("inbox.properties"), "items=1\n", StandardCharsets.UTF_8);
+        check(resume.shouldShow(true), "an unfinished guide resumes even after the first item created an inbox");
+        check(new OnboardingState(interrupted).shouldShow(true), "the in-progress flag is durable across restart");
+        resume.markComplete();
+        resume.clearStarted();
+        check(!new OnboardingState(interrupted).shouldShow(true), "finishing clears the in-progress resume");
+
         Path completed = Files.createDirectory(root.resolve("completed"));
         var state = new OnboardingState(completed);
         state.markComplete();
