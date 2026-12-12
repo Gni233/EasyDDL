@@ -782,11 +782,6 @@ final class InboxStore extends SQLiteOpenHelper {
         return capture(source, origin, body, timestamp, chosen, demo, false, null, null, null, null, null);
     }
 
-    Result captureDemoPage(String origin, String text, long time) {
-        return capture(Intake.Source.IMPORT, origin, text, time, null, true,
-                false, "sample-event", null, null, "", null);
-    }
-
     boolean importedOriginal(Intake.Source source, String origin, String body, long time) {
         String day = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString();
         String fingerprint = messageFingerprint("live:", source, trim(origin, 240), day + '\n', trim(body, 12_000));

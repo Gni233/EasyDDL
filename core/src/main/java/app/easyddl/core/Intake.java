@@ -637,6 +637,10 @@ public final class Intake {
     private static final Pattern CHANGE_TARGET = Pattern.compile("(?:延期|延后|改期|变更)(?:至|到|为)|改(?:为|到|至)|调整(?:到|至|为)");
     private static final Pattern SIGNUP_CHANGE = Pattern.compile("(?:报名|登记)(?:截止(?:时间)?)?\\s*(?:延期|延后|调整|改为|变更)");
     private static final Pattern DEADLINE = Pattern.compile("截止|截至|到期|最晚|报名结束|[点时分\\d]\\s*前|前\\s*(?:交|提交|完成|填|报名)");
+    // Exclude only explicitly labelled textbook numbers. A bare 8.2 may mean August 2.
+    private static final String SECTION_NUMBER = "\\d{1,3}(?:\\.\\d{1,3}){1,3}";
+    private static final Pattern TEXTBOOK_SECTION = Pattern.compile("第\\h*" + SECTION_NUMBER + "\\h*[章节题]"
+            + "|(?:习题|§)\\h*" + SECTION_NUMBER + "(?=\\h*第\\h*\\d)");
     private static final Pattern OTHER_EVENT_TIME = Pattern.compile("^(?:发布|转发|活动(?:开始|举行|举办|时间)|会议(?:开始|时间)|开场|签到|报到|报名(?:开始|开放))");
     private static final Pattern TOPIC_TIME = Pattern.compile("截止|截至|到期|最晚|开始时间|开始于|生效时间|生效于|(?:开始|启动)(?:维护|检修)|(?:维护|检修)将?于");
     private static final Pattern UNCERTAIN_TIME = Pattern.compile("暂定|待定|可能|预计|是否|示例|如果");
@@ -844,7 +848,7 @@ public final class Intake {
                     var notice = HomeworkDates.noticeDeadline(body, received, zone);
                     if (notice != null) due = notice.exactTime();
                 } else if (DEADLINE.matcher(text).find()) {
-                    due = deadline(text, received, zone);
+                    due = deadline(TEXTBOOK_SECTION.matcher(text).replaceAll(" "), received, zone);
                 }
             }
             if (assignments.size() > 1) link = null;

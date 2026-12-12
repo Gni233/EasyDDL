@@ -75,7 +75,7 @@ Windows 和 Android 都可以从系统通知收录 QQ、微信消息。Android �
 | :---: | :---: |
 | <img src="docs/images/easyddl-guide-windows.png" width="540" alt="Windows 首次引导，中央可连接国科大在线或先看示例"> | <img src="docs/images/easyddl-guide-android.png" width="160" alt="安卓首次引导，也可以从右下角跳过"> |
 
-不用登录也能先看示例。以后想再走一遍，打开「设置 → 使用引导」。
+不用登录就能试用。点「先看示例」，打开「多元函数微分」，可以看到两条群通知合成了一份作业。点「模拟收到延期」，这份作业会移到新的截止日。示例不会发出系统提醒。你可以在设置里单独清除示例，也可以重新打开「使用引导」。
 
 </details>
 

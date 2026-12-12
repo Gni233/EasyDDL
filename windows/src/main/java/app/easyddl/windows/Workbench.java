@@ -6,6 +6,7 @@ import app.easyddl.core.CampusLectures;
 import app.easyddl.core.UcasLecturePortal;
 
 import app.easyddl.core.AgentPrompt;
+import app.easyddl.core.DemoAgenda;
 import app.easyddl.core.Intake;
 import app.easyddl.core.AnnouncementHistory;
 import app.easyddl.core.ItemActions;
@@ -2934,7 +2935,7 @@ public final class Workbench {
                     && deadlineStatus(item, point(item), System.currentTimeMillis()) == Timeline.DeadlineStatus.PAST;
             String completion = ItemActions.state(item.kind(), item.done(), item.submitted(), item.general().status());
             add(pane, detailTitle(title(item)), 5);
-            String detailState = completion + (item.sample() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
+            String detailState = item.sample() ? DemoAgenda.status(completion) : completion;
             if (!detailState.isEmpty()) {
                 var state = item.general().status().awaitingDeadline()
                         ? detailDeadlineCaption(detailState, 12, false, item) : label(detailState, 12, MUTED, false);
@@ -2981,6 +2982,10 @@ public final class Workbench {
             else if (dateUnconfirmed(item)) add(pane, wrapped("来源时间冲突或信息不足，请核对下方原文。", PAPER), 8);
 
             if (!courseAction.isEmpty()) add(pane, label(courseAction, 13, ACCENT_TEXT, true), 3);
+            if (item.sample() && item.kind() == Kind.HOMEWORK) {
+                String instructions = DemoAgenda.instructions(item.evidence().stream().map(source -> source.body()));
+                if (!instructions.isEmpty()) add(pane, wrapped(instructions, SURFACE), SPACING_LARGE);
+            }
             JPanel actions = detailActions();
             boolean courseAssignment = !item.general().status().sourceClosed() && item.kind() == Kind.HOMEWORK
                     && ChaoxingConnect.assignmentLink(item.link());
@@ -3029,7 +3034,7 @@ public final class Workbench {
             if (item.kind() == Kind.HOMEWORK) addWorkDetail(pane, item);
             if (missingWorkContent(item)) {
                 add(pane, label(readingWorkContent ? "正在读取作业正文…" : "暂未读到作业正文。", 12, MUTED, false), 6);
-            } else if (item.kind() == Kind.HOMEWORK && item.workDetail() == null
+            } else if (!item.sample() && item.kind() == Kind.HOMEWORK && item.workDetail() == null
                     && (item.link() == null || item.general().status().sourceClosed())) {
                 add(pane, label(course == null ? "原文里没有提交链接。" : "同步课程作业后，可在这里打开作答窗口。", 12, MUTED, false), 8);
             }
@@ -9614,7 +9619,7 @@ public final class Workbench {
             var reminder = label((item.sample() ? "示例提醒  " : "提醒时间  ") + String.join("、", times), 12, MUTED, false);
             reminder.setBorder(BorderFactory.createEmptyBorder(0, 0, 0, 2));
             add(pane, reminder, 6);
-        } else if (inbox.hasReminderPlan(item, itemRoster)) {
+        } else if (!item.sample() && inbox.hasReminderPlan(item, itemRoster)) {
             boolean defaults = item.reminderOverride() == null && !inbox.itemRules().hasReminderRules();
             add(pane, label((defaults ? "默认提醒时刻已过" : "提醒时刻已过") + "，未安排新的提醒。可在「更多」中校正截止时间。",
                     12, MUTED, false), 7);

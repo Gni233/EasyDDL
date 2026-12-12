@@ -1,8 +1,12 @@
 package app.easyddl.windows;
 
 import app.easyddl.core.AgendaStatus;
+import app.easyddl.core.DemoAgenda;
+import app.easyddl.core.Intake;
 
 import java.nio.file.Files;
+import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,11 +19,43 @@ public final class InteractionClosureCases {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     public static void main(String[] args) throws Exception {
+        sampleAgenda();
         completionUndoUsesFreshTargets();
         stalePairIsRejected();
         keyboardEdges();
         keyboardNextSelection();
         System.out.println("PASS Windows completion, fresh-target undo, stale refusal and keyboard edges");
+    }
+
+    private static void sampleAgenda() throws Exception {
+        for (String time : List.of("2026-12-12T14:00", "2026-12-31T23:30", "2028-02-29T00:00")) {
+            var instant = LocalDateTime.parse(time).atZone(ZONE);
+            var day = instant.toLocalDate().plusDays(instant.getHour() >= 21 ? 1 : 0);
+            var now = instant.toInstant().toEpochMilli();
+            var path = Files.createTempDirectory("easyddl-demo-").resolve("inbox.properties");
+            var box = new DesktopInbox(path, ZONE);
+            long first = box.loadSample(now);
+            require(box.items().size() == 5 && box.items().stream().allMatch(item ->
+                    item.sample() && item.kind() == Intake.Kind.HOMEWORK && item.link() == null
+                            && item.due() != null && item.due() > now), "five upcoming offline sample assignments");
+            var days = box.items().stream().map(item -> Instant.ofEpochMilli(item.due()).atZone(ZONE).toLocalDate())
+                    .sorted().toList();
+            require(days.equals(List.of(day, day, day.plusDays(1), day.plusDays(1), day.plusDays(3))),
+                    "two busy days and a gap, including at midnight and year boundaries");
+            require(box.item(first).evidence().size() == 2 && box.pendingReminders(now).isEmpty(),
+                    "two chat notices merge without creating real reminders");
+            require(box.sampleChange(now + 1).id() == first && box.item(first).amended()
+                    && box.item(first).due() == instant.toLocalDate().plusDays(5).atTime(22, 0)
+                    .atZone(ZONE).toInstant().toEpochMilli(), "extension updates the same assignment");
+            var reopened = new DesktopInbox(path, ZONE);
+            reopened.loadSample(now + 2);
+            require(reopened.items().size() == 5 && reopened.item(first).amended(), "no repeated samples");
+            var brief = DemoAgenda.instructions(reopened.item(first).evidence().stream().map(source -> source.body()));
+            require(brief.contains("偏导") && brief.contains("PDF") && !brief.contains("延期")
+                    && !brief.contains("截止"), "keep instructions and omit stale dates after extension");
+            reopened.clearSamples();
+            require(reopened.items().isEmpty(), "clear removes the complete demo");
+        }
     }
 
     private static void completionUndoUsesFreshTargets() throws Exception {

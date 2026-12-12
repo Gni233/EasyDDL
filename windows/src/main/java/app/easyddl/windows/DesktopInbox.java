@@ -30,6 +30,7 @@ import app.easyddl.core.SourceCoverage;
 import app.easyddl.core.FeedReader;
 import app.easyddl.core.FollowedTopic;
 import app.easyddl.core.GeneralItems;
+import app.easyddl.core.DemoAgenda;
 import app.easyddl.core.Intake;
 import app.easyddl.core.HomeworkPatterns;
 import app.easyddl.core.HomeworkNoticeParts;
@@ -104,7 +105,6 @@ import java.util.function.Supplier;
 
 final class DesktopInbox {
     static final long HOUR = 3_600_000L;
-    private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
 
     enum Channel {
         QQ("QQ", Source.QQ), WECHAT("微信", Source.WECHAT), CHAOXING("学习通", Source.CHAOXING),
@@ -1234,7 +1234,7 @@ final class DesktopInbox {
         String origin = limited(input.origin, 240);
         if (body.isEmpty()) return Result.skipped();
         boolean automatic = !input.sample && input.key != null;
-        Source parsingSource = automatic ? input.channel.source : Source.IMPORT;
+        Source parsingSource = automatic || input.sample ? input.channel.source : Source.IMPORT;
         if (automatic && input.intakeRoute == null && input.key.startsWith("windows-notification:")
                 && rule.hasExclusiveChatScope(parsingSource)) return Result.skipped();
         Rule routingRule = input.webAddress == null ? rule : rule.forWeb(input.webAddress);
@@ -2674,22 +2674,16 @@ final class DesktopInbox {
     long loadSample(long now) throws IOException {
         Item existing = items.stream().filter(item -> item.sample && item.kind == Kind.HOMEWORK).findFirst().orElse(null);
         if (existing != null) return existing.id;
-        LocalDate today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
-        String first = SAMPLE_DATE.format(today.plusDays(2));
-        String event = "开源工具工作坊报名，" + SAMPLE_DATE.format(today.plusDays(4)) + " 18:00 截止。";
-        return capture(List.of(
-                new Input(Channel.QQ, "高数班群", "【高数】第 6 次作业 多元函数微分，" + first + "晚上10点前提交。", now - 5000, null, true, "qq"),
-                new Input(Channel.CHAOXING, "高等数学", "【高等数学】作业 06 多元函数微分，" + first
-                        + " 22:00 截止。课程入口 https://i.chaoxing.com/", now - 4000, null, true, "homework"),
-                new Input(Channel.WECHAT, "开发者社团", event, now - 3000, null, true, "wechat"),
-                new Input(Channel.WEB, "活动公告示例", event, now - 2000, null, true, "event"),
-                new Input(Channel.IMPORT, "项目文档示例", "Git 分支协作指南 https://git-scm.com/book/zh/v2", now, null, true, "reference")
-        )).getFirst().id;
+        return capture(DemoAgenda.notices(now, zone).stream().map(DesktopInbox::sampleInput).toList()).getFirst().id;
+    }
+
+    private static Input sampleInput(DemoAgenda.Notice notice) {
+        return new Input(Channel.valueOf(notice.source().name()), notice.group(), notice.text(), notice.received(),
+                null, true, "demo-" + notice.received());
     }
 
     Result sampleChange(long now) throws IOException {
-        String date = SAMPLE_DATE.format(Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(5));
-        return capture(new Input(Channel.QQ, "高数班群", "【高数】第6次作业延期到 " + date + "晚上10点。", now, null, true, "change"));
+        return capture(sampleInput(DemoAgenda.extension(now, zone)));
     }
 
     void clearSamples() throws IOException {

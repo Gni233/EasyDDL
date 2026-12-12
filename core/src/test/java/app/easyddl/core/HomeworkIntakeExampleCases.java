@@ -2,6 +2,7 @@ package app.easyddl.core;
 
 import java.nio.file.Files;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +11,7 @@ import java.util.UUID;
 
 public final class HomeworkIntakeExampleCases {
     public static void main(String[] args) throws Exception {
+        textbookSectionsAreNotDates();
         var previous = new InstructionPlan.Snapshot(Intake.Rule.defaults(), List.of(), List.of(), ItemRules.empty(), InstructionMemory.empty());
         var local = InstructionPlan.local(InstructionPlan.INTAKE_EXAMPLE, previous);
         var remote = InstructionPlan.model("unused", InstructionPlan.INTAKE_EXAMPLE, previous, request -> {
@@ -80,6 +82,24 @@ public final class HomeworkIntakeExampleCases {
                 && ReminderSchedule.pending(deadline, leads, 0, second + 5000) == second,
                 "no duplicate alerts, reset for a new deadline, and one catch-up for missed thresholds");
         System.out.println("PASS comprehensive homework intake sample, chapter formatting and durable two-stage reminders");
+    }
+
+    private static void textbookSectionsAreNotDates() {
+        var zone = ZoneId.of("Asia/Shanghai");
+        var day = LocalDate.of(2026, 7, 28);
+        long now = day.atTime(8, 0).atZone(zone).toInstant().toEpochMilli();
+        long expected = day.plusDays(2).atTime(23, 0).atZone(zone).toInstant().toEpochMilli();
+        for (String exercise : List.of("习题 8.2 第 2、4 题", "第 8.2 节", "第2.3.1题")) {
+            var item = Intake.parse(Intake.Source.IMPORT, "", "离散数学作业，7月30日 23:00 截止。\n完成"
+                    + exercise, now, zone, null);
+            require(item != null && item.due() != null && item.due() == expected,
+                    "a textbook section cannot cancel an explicit deadline");
+        }
+        var date = Intake.parse(Intake.Source.IMPORT, "", "交作业，8.2 23:00 截止", now, zone, null);
+        require(date.due() != null && date.due() == day.plusDays(5).atTime(23, 0).atZone(zone).toInstant().toEpochMilli(),
+                "a dotted date without a chapter label remains a date");
+        var ambiguous = Intake.parse(Intake.Source.IMPORT, "", "作业 8.2 23:00 截止，或 8.3 23:00 截止", now, zone, null);
+        require(ambiguous.due() == null, "competing calendar deadlines still require confirmation");
     }
 
     private static ItemRules.Facts homework(String title) {

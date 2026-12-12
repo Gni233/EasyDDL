@@ -6,6 +6,7 @@ import app.easyddl.core.AgentMarkdown;
 import app.easyddl.core.UcasLecturePortal;
 
 import app.easyddl.core.AgentPrompt;
+import app.easyddl.core.DemoAgenda;
 import app.easyddl.core.Intake;
 import app.easyddl.core.IntakeConversation;
 import app.easyddl.core.ChatGroups;
@@ -118,7 +119,6 @@ import android.widget.Toast;
 import java.time.LocalDate;
 import java.time.Instant;
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -147,7 +147,6 @@ public final class MainActivity extends Activity {
     private static final int PICK_SUMMARY_FILES = 26;
     private static final int REMINDER_SETTINGS = 27;
     private static final int REMINDER_PERMISSION = 42;
-    private static final DateTimeFormatter SAMPLE_DATE = DateTimeFormatter.ofPattern("M月d日");
     private static final String INTAKE_ACTION = "intake:send";
     private static final String INTAKE_APPLY = "intake:apply";
     private static final long UNDO_VISIBLE_MILLIS = 8_000;
@@ -2940,7 +2939,7 @@ public final class MainActivity extends Activity {
         String courseAction = courseAction(entry);
         boolean originalDeadline = !courseAction.isEmpty() && status == Timeline.DeadlineStatus.PAST;
         ui.add(body, ui.text(title(entry), DETAIL_TITLE_SIZE, ui.colors.ink(), DETAIL_TITLE_WEIGHT), 0);
-        String state = completion + (entry.demo() ? (completion.isEmpty() ? "示例" : " · 示例") : "");
+        String state = entry.demo() ? DemoAgenda.status(completion) : completion;
         if (!state.isEmpty()) ui.add(body, ui.text(state, 12, ui.colors.muted(), false), 5);
         if (!courseAction.isEmpty()) ui.add(body, ui.text(courseAction, 13, ui.colors.muted(), false), 6);
         if (!cancelled && entry.general().allDay() != null) {
@@ -3003,6 +3002,12 @@ public final class MainActivity extends Activity {
             var provider = SourceCoverage.restoredCourseProvider(preferences.rule(), sources.keySet());
             if (provider != null) primary = ui.button("从" + provider.label + "补齐作业", false,
                     () -> LinkRouter.recoverCourse(this, provider));
+        } else if (entry.demo() && entry.kind() == Intake.Kind.HOMEWORK) {
+            var notices = store.evidence(entry.id()).stream()
+                    .sorted(java.util.Comparator.comparingLong(InboxStore.Evidence::timestamp))
+                    .map(InboxStore.Evidence::body);
+            String instructions = DemoAgenda.instructions(notices);
+            if (!instructions.isEmpty()) ui.add(body, ui.text(instructions, 15, ui.colors.ink(), false), SPACING_LARGE);
         } else if (assignmentPane == null && entry.kind() == Intake.Kind.HOMEWORK) {
             ui.add(body, ui.text("原消息里没有可用的提交链接。", 13, ui.colors.muted(), false), 8);
         }
@@ -7249,22 +7254,15 @@ public final class MainActivity extends Activity {
     }
 
     private void addDemoItems() {
-        ZoneId zone = ZoneId.systemDefault();
-        LocalDate today = LocalDate.now(zone);
-        long now = System.currentTimeMillis();
-        String deadline = SAMPLE_DATE.format(today.plusDays(2));
-        store.capture(Intake.Source.QQ, "高数班群", "【高数】第 6 次作业 多元函数微分，" + deadline + "晚上10点前提交到学习通。", now - 30_000, null, true);
-        store.capture(Intake.Source.CHAOXING, "高等数学", "【高等数学】作业 06 多元函数微分，" + deadline +
-                " 22:00 截止。课程入口 https://i.chaoxing.com/", now - 20_000, null, true);
-        String event = "开源工具工作坊报名，" + SAMPLE_DATE.format(today.plusDays(4)) + " 18:00 截止。";
-        store.capture(Intake.Source.WECHAT, "开发者社团", event, now - 11_000, null, true);
-        store.captureDemoPage("活动公告示例", event, now - 10_000);
-        store.capture(Intake.Source.IMPORT, "项目文档示例", "Git 分支协作指南 https://git-scm.com/book/zh/v2", now, null, true);
+        DemoAgenda.notices(System.currentTimeMillis(), ZoneId.systemDefault()).forEach(this::addDemoNotice);
+    }
+
+    private void addDemoNotice(DemoAgenda.Notice notice) {
+        store.capture(notice.source(), notice.group(), notice.text(), notice.received(), null, true);
     }
 
     private void postDemoChange() {
-        String newDeadline = SAMPLE_DATE.format(LocalDate.now().plusDays(5));
-        store.capture(Intake.Source.QQ, "高数班群", "【高数】第 6 次作业延期到 " + newDeadline + "晚上10点。", System.currentTimeMillis(), null, true);
+        addDemoNotice(DemoAgenda.extension(System.currentTimeMillis(), ZoneId.systemDefault()));
         render(true);
     }
 
