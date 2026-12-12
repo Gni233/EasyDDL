@@ -56,27 +56,28 @@ fn settings(inbox: &Inbox) -> Inbox {
     }
 }
 
-fn review(inbox: &Inbox, raw: &str, plan: InstructionPlan, now: i64) -> Response {
+fn review(
+    conversation: &Conversation,
+    inbox: &Inbox,
+    raw: &str,
+    plan: InstructionPlan,
+    now: i64,
+) -> Response {
     Prepared {
         plan,
         raw: raw.to_owned(),
         learned: None,
     }
-    .review(inbox, now)
+    .review(conversation, inbox, now)
 }
 
 impl Prepared {
-    fn review(self, inbox: &Inbox, now: i64) -> Response {
+    fn review(self, conversation: &Conversation, inbox: &Inbox, now: i64) -> Response {
         if self.plan.preview == NOTHING {
             let mut draft = Draft::answer(NOTHING);
             if semester(&self.raw) {
-                draft = Conversation::default().after_rules(
-                    inbox,
-                    draft,
-                    &self.plan.changed_sources,
-                    true,
-                    now,
-                );
+                draft =
+                    conversation.after_rules(inbox, draft, &self.plan.changed_sources, true, now);
             }
             return Ok(draft
                 .host("查看来源", Effect::Sources)
@@ -148,15 +149,6 @@ impl Prepared {
         } else {
             Draft::answer(summary)
         };
-        if changed {
-            if let Some(token) = rules::undo_token(inbox) {
-                draft = draft.with(
-                    "撤销本次更改",
-                    ActionKind::Undo,
-                    source(Operation::Undo(token)),
-                );
-            }
-        }
         draft = conversation.after_rules(
             inbox,
             draft,
@@ -167,17 +159,31 @@ impl Prepared {
         if !self.plan.changed_sources.is_empty() {
             draft = draft.host("查看来源", Effect::Sources);
         }
+        if changed {
+            if let Some(token) = rules::undo_token(inbox) {
+                draft = draft.with(
+                    "撤销本次更改",
+                    ActionKind::Undo,
+                    source(Operation::Undo(token)),
+                );
+            }
+        }
         Ok(draft.page(0))
     }
 }
 
-pub(crate) fn rule_preview(inbox: &Inbox, raw: &str, now: i64) -> Response {
+pub(crate) fn rule_preview(
+    conversation: &Conversation,
+    inbox: &Inbox,
+    raw: &str,
+    now: i64,
+) -> Response {
     let expanded = target::expand_alias(inbox, raw)?;
     let plan = match prior::plan(inbox, &expanded)? {
         Some(plan) => plan,
         None => rules::preview(inbox, &expanded)?,
     };
-    review(inbox, raw, plan, now)
+    review(conversation, inbox, raw, plan, now)
 }
 
 fn current(inbox: &Inbox) -> Result<(Rule, ItemRules, InstructionMemory), String> {
@@ -303,7 +309,7 @@ impl Operation {
                 let text = format!("移除事项规则 · {}", choice.label);
                 let plan =
                     rules::preview_changes(inbox, &text, rule, items.remove(choice), memory)?;
-                review(inbox, &text, plan, now)
+                review(conversation, inbox, &text, plan, now)
             }
             Self::UndoPreview(token) => undo_preview(inbox, token),
             Self::Undo(token) => Ok(Draft::applied(rules::undo_confirmed(inbox, token)?).with(
@@ -343,9 +349,9 @@ impl Conversation {
             let (rule, items, memory) = current(inbox)?;
             let sources = rules::PlanSources::from_inbox(&staged)?;
             let plan = rules::preview_with_sources(inbox, raw, rule, items, memory, sources)?;
-            return review(inbox, raw, plan, now).map(Some);
+            return review(self, inbox, raw, plan, now).map(Some);
         }
-        if let Some(reply) = apps::learning(inbox, raw, now)? {
+        if let Some(reply) = apps::learning(self, inbox, raw, now)? {
             return Ok(Some(reply));
         }
         if let Some(reply) = self.history_request(inbox, raw, now)? {
@@ -357,6 +363,6 @@ impl Conversation {
         if let Some(query) = easyddl_actions::coverage_query(raw) {
             return self.coverage(inbox, &query, now).map(Some);
         }
-        apps::request(inbox, raw, now)
+        apps::request(self, inbox, raw, now)
     }
 }

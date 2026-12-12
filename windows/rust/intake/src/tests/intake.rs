@@ -253,6 +253,8 @@ fn history_only_first_intake_keeps_login_and_replay_without_notification_prompt(
     f.session.restrict_to_history();
     let answer = f.approve(SEMESTER);
     assert!(answer.text.contains("通知版"), "{answer:?}");
+    assert_eq!(answer.buttons.first().unwrap().label, "登录国科大在线");
+    assert_eq!(answer.buttons.last().unwrap().action.kind, ActionKind::Undo);
     assert!(!answer.buttons.iter().any(|b| b.label.contains("授权通知")));
     assert_eq!(f.tap("登录国科大在线").effect, Some(Effect::LoginUcas));
     for label in ["完整补查微信", "完整补查QQ"] {
@@ -261,4 +263,13 @@ fn history_only_first_intake_keeps_login_and_replay_without_notification_prompt(
     f.session.reset();
     let status = f.ask("看看汇入状态");
     assert!(!status.buttons.iter().any(|b| b.label.contains("授权通知")));
+    let repeated = f.ask(SEMESTER);
+    assert!(!repeated
+        .buttons
+        .iter()
+        .any(|b| b.label.contains("授权通知")));
+    assert!(repeated
+        .buttons
+        .iter()
+        .any(|b| b.label.contains("登录国科大在线")));
 }

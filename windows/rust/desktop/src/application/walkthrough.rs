@@ -399,6 +399,80 @@ fn onboarding_examples_search_conversation_sources_and_settings() {
     })
 }
 
+#[test]
+fn first_local_intake_preserves_the_instruction_and_only_offers_usable_connections() {
+    fn reply(app: &App, label: &str) -> Option<Act> {
+        app.intake
+            .thread
+            .as_ref()?
+            .messages
+            .last()?
+            .buttons
+            .iter()
+            .find(|button| button.label.starts_with(label))
+            .map(|button| Act::Compose(Compose::Reply(button.id)))
+    }
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = fixture(dir.path());
+        a.size(820., 710.);
+        a.click(Act::Guide(Guide::Skip));
+        a.click(Act::Page(Page::Intake));
+        a.until("first example", |a| {
+            a.intake.text == easyddl_conversation::INTAKE_EXAMPLE
+        });
+        assert!(!a.intake.agent());
+        a.click(Act::Compose(Compose::Send));
+        a.until("rule preview", |a| reply(a, "修改要求").is_some());
+        a.quiet();
+        let preview = &a
+            .intake
+            .thread
+            .as_ref()
+            .unwrap()
+            .messages
+            .last()
+            .unwrap()
+            .text;
+        assert!(
+            preview.contains("24") && preview.contains("2 小时"),
+            "{preview}"
+        );
+        a.capture("27-first-preview");
+        a.click(reply(&a, "修改要求").unwrap());
+        a.until("editable example", |a| {
+            a.intake.text == easyddl_conversation::INTAKE_EXAMPLE
+        });
+        a.click(Act::Page(Page::Health));
+        a.until("sources page", |a| a.nav.page == Page::Health);
+        a.click(Act::Page(Page::Intake));
+        a.until("example preserved", |a| {
+            a.intake.text == easyddl_conversation::INTAKE_EXAMPLE
+        });
+        a.click(Act::Compose(Compose::Send));
+        a.until("new preview", |a| reply(a, "确认应用").is_some());
+        a.click(reply(&a, "确认应用").unwrap());
+        a.until("onboarding actions", |a| {
+            reply(a, "登录国科大在线").is_some()
+        });
+        a.quiet();
+        a.capture("28-connect");
+        assert!(reply(&a, "授权通知").is_none());
+        for name in ["登录国科大在线", "完整补查微信", "完整补查QQ"] {
+            let action = reply(&a, name).expect("source action");
+            assert!(a.target(action).is_some(), "{name} should be reachable");
+        }
+        a.click(Act::Compose(Compose::Reset));
+        a.until("new conversation", |a| {
+            a.intake
+                .thread
+                .as_ref()
+                .is_some_and(|t| t.messages.is_empty())
+        });
+        a.shutdown();
+    });
+}
+
 fn school(dir: &Path) {
     use easyddl_domain::{Evidence, Inbox, Item, Work};
     let now = wall();

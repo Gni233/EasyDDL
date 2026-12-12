@@ -443,10 +443,15 @@ fn bubble(
     }
     let mut y = area.bottom();
     if !msg.buttons.is_empty() {
-        let buttons = msg.buttons.iter().map(|btn| {
+        let buttons = msg.buttons.iter().enumerate().map(|(index, btn)| {
             let tone = match btn.kind {
                 ButtonKind::Confirm | ButtonKind::Continue => Tone::Primary,
-                ButtonKind::Cancel => Tone::Plain,
+                ButtonKind::Navigate
+                    if index == 0 && msg.kind == easyddl_intake::ReplyKind::Applied =>
+                {
+                    Tone::Primary
+                }
+                ButtonKind::Cancel | ButtonKind::Undo => Tone::Plain,
                 _ => Tone::Outline,
             };
             (

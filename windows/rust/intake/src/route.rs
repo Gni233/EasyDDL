@@ -87,13 +87,13 @@ impl Conversation {
         }
         if scope.is_none() {
             if text == normalized(INTAKE_EXAMPLE) {
-                return sources::rule_preview(inbox, raw, now);
+                return sources::rule_preview(self, inbox, raw, now);
             }
             if let Some(draft) = saved::command(inbox, raw, now)? {
                 return Ok(draft);
             }
             if saved::memory_request(raw) {
-                return sources::rule_preview(inbox, raw, now);
+                return sources::rule_preview(self, inbox, raw, now);
             }
             if let Some(draft) = self.source_command(inbox, raw, now)? {
                 return Ok(draft);
@@ -131,6 +131,6 @@ impl Conversation {
                 .host("查询本周作业",Effect::Compose{context:Context::General,text:"这周还有哪些作业".into()})
                 .host("查看来源",Effect::Sources));
         }
-        sources::rule_preview(inbox, raw, now)
+        sources::rule_preview(self, inbox, raw, now)
     }
 }

@@ -110,7 +110,12 @@ fn topic_for(text: &str, binding: &Binding) -> Option<(usize, String)> {
     Some((end, topic.into()))
 }
 
-pub(super) fn learning(inbox: &Inbox, raw: &str, now: i64) -> Result<Option<Draft>, String> {
+pub(super) fn learning(
+    conversation: &Conversation,
+    inbox: &Inbox,
+    raw: &str,
+    now: i64,
+) -> Result<Option<Draft>, String> {
     let Some(target) = target_phrase(raw)? else {
         return Ok(None);
     };
@@ -162,13 +167,19 @@ pub(super) fn learning(inbox: &Inbox, raw: &str, now: i64) -> Result<Option<Draf
         raw: raw.into(),
         learned,
     }
-    .review(inbox, now)
+    .review(conversation, inbox, now)
     .map(Some)
 }
 
-fn combined(inbox: &Inbox, raw: &str, changes: &[Change], now: i64) -> Response {
+fn combined(
+    conversation: &Conversation,
+    inbox: &Inbox,
+    raw: &str,
+    changes: &[Change],
+    now: i64,
+) -> Response {
     if changes.is_empty() {
-        return rule_preview(inbox, raw, now);
+        return rule_preview(conversation, inbox, raw, now);
     }
     let mut proposed = settings(inbox);
     channels::change_bindings(&mut proposed, changes)?;
@@ -190,6 +201,7 @@ fn combined(inbox: &Inbox, raw: &str, changes: &[Change], now: i64) -> Response 
         )?
     };
     review(
+        conversation,
         inbox,
         raw,
         rules::preview_with_applications(inbox, &plan, &proposed)?,
@@ -228,9 +240,14 @@ pub fn application_request(inbox: &Inbox, raw: &str) -> bool {
             || channels::app_requests(raw).iter().any(|r| !r.dedicated()))
 }
 
-pub(super) fn request(inbox: &Inbox, raw: &str, now: i64) -> Result<Option<Draft>, String> {
+pub(super) fn request(
+    conversation: &Conversation,
+    inbox: &Inbox,
+    raw: &str,
+    now: i64,
+) -> Result<Option<Draft>, String> {
     if let Some(change) = stopping(inbox, raw)? {
-        return combined(inbox, raw, &[change], now).map(Some);
+        return combined(conversation, inbox, raw, &[change], now).map(Some);
     }
     if !channels::app_requests(raw).iter().any(|r| !r.dedicated()) {
         return Ok(None);
@@ -258,7 +275,7 @@ impl Conversation {
         let result = apps.and_then(|apps| {
             let requests = channels::app_requests(raw);
             let changes = channels::prepare_apps(inbox, &apps, &requests)?;
-            combined(inbox, raw, &changes, *now)
+            combined(self, inbox, raw, &changes, *now)
         });
         Some(self.publish(result, None))
     }
@@ -296,7 +313,7 @@ impl Conversation {
             if expected != changes {
                 return Err(crate::STALE.into());
             }
-            combined(inbox, raw, &changes, *now)
+            combined(self, inbox, raw, &changes, *now)
         });
         Some(self.publish(result, None))
     }

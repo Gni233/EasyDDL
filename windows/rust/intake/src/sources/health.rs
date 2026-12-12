@@ -391,6 +391,12 @@ impl Conversation {
             || changed.contains("QQ") && rule.uses_automatic_qq_courses())
             && (rule.course_homework("UCAS") || rule.uses_automatic_qq_courses())
         {
+            if !self.connected("course:UCAS") && rule.course_homework("UCAS") {
+                draft
+                    .reply
+                    .text
+                    .push_str(" 登录国科大在线后，我会自动核对本学期的作业。");
+            }
             draft = self.course_control(draft);
         }
         let chats = ["WECHAT", "QQ"]
@@ -411,7 +417,7 @@ impl Conversation {
                 .collect::<Vec<_>>()
                 .join("和");
             draft.reply.text.push_str(&format!(
-                "\n建议完整补查{names}从 {} 的群消息。请先核对范围并确认，补查尚未开始。",
+                "\n{names}的群消息还没补查。建议先查 {}，确认范围后再开始。",
                 range(now)
             ));
             for &source in &chats {
@@ -419,12 +425,8 @@ impl Conversation {
                     draft = history_button(draft, source, index, route, true);
                 }
             }
-            for source in chats {
-                draft = draft.host(
-                    format!("打开{}", source_name(source)),
-                    Effect::OpenChat(source.into()),
-                );
-            }
+            // Opening a chat client is already available in its source details.
+            // Keep this first reply focused on the checks that actually import work.
         }
         if changed.contains("IMPORT") {
             draft = self.addresses(draft, inbox);
