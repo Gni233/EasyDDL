@@ -1,5 +1,5 @@
-//! Synthetic messages on a private, noninteractive desktop. Clipboard testing
-//! is only possible with a separate window station, unavailable on some hosts.
+//! Synthetic messages on a private, noninteractive desktop. The clipboard has its
+//! own integration test process so that a private station cannot hide the controls.
 
 use easyddl_edits::{Edit, Edits, Event, Kind};
 use std::os::windows::ffi::OsStrExt;
@@ -25,24 +25,12 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-unsafe fn create_private_parent() -> (HWND, bool) {
+unsafe fn create_private_parent() -> HWND {
     let name = wide(&format!(
         "EasyDDL-Edit-{}-{}",
         GetCurrentProcessId(),
         GetCurrentThreadId()
     ));
-    let original = GetProcessWindowStation();
-    let rights = WINSTA_ACCESSCLIPBOARD
-        | WINSTA_ACCESSGLOBALATOMS
-        | WINSTA_CREATEDESKTOP
-        | WINSTA_ENUMDESKTOPS
-        | WINSTA_READATTRIBUTES
-        | WINSTA_WRITEATTRIBUTES;
-    let station = CreateWindowStationW(name.as_ptr(), 0, rights as u32, null());
-    let isolated_clipboard = !station.is_null()
-        && station != original
-        && SetProcessWindowStation(station) != 0
-        && GetProcessWindowStation() == station;
     let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, GENERIC_ALL, null());
     assert!(!desktop.is_null());
     assert_ne!(SetThreadDesktop(desktop), 0);
@@ -79,7 +67,7 @@ unsafe fn create_private_parent() -> (HWND, bool) {
     assert_ne!(IsWindowVisible(parent), 0);
     SetActiveWindow(parent);
     assert_eq!(GetActiveWindow(), parent);
-    (parent, isolated_clipboard)
+    parent
 }
 
 fn field(id: u32, kind: Kind) -> Edit {
@@ -245,25 +233,14 @@ unsafe fn composing_and_editing(edits: &mut Edits, spec: &mut [Edit]) {
     }
 }
 
-unsafe fn clipboard_and_chat(edits: &mut Edits, spec: &mut [Edit], isolated_clipboard: bool) {
-    let source = edits.hwnd(1) as HWND;
+unsafe fn chat_and_undo(edits: &mut Edits, spec: &mut [Edit]) {
     let secret = edits.hwnd(2) as HWND;
     let chat = edits.hwnd(3) as HWND;
     assert_eq!(SendMessageW(secret, EM_GETPASSWORDCHAR, 0, 0), '●' as isize);
-    if isolated_clipboard {
-        SendMessageW(source, WM_COPY, 0, 0);
-        SendMessageW(secret, EM_SETSEL, 0, -1);
-        SendMessageW(secret, WM_COPY, 0, 0);
-    }
     assert!(edits.focus(3, false));
     assert!(edits.poll() == Some(Event::Blur(1)));
     assert!(edits.poll() == Some(Event::Focus(3)));
-    if isolated_clipboard {
-        SendMessageW(chat, WM_PASTE, 0, 0);
-    } else {
-        eprintln!("No private clipboard, exercising native insertion and undo only");
-        insert(chat, &spec[0].text);
-    }
+    insert(chat, &spec[0].text);
     assert_eq!(content(chat), spec[0].text);
     assert!(edits.poll() == Some(Event::Changed(3, spec[0].text.clone())));
     SendMessageW(chat, WM_UNDO, 0, 0);
@@ -582,7 +559,7 @@ unsafe fn restored_transcript(edits: &mut Edits, spec: &mut [Edit]) {
 #[test]
 fn synthetic_desktop() {
     unsafe {
-        let (parent, isolated_clipboard) = create_private_parent();
+        let parent = create_private_parent();
         let mut edits = Edits::new(parent as isize);
         let mut spec = [
             field(1, Kind::Line),
@@ -594,7 +571,7 @@ fn synthetic_desktop() {
         spec[1].text = "fake".into();
         initial_layout(parent, &mut edits, &mut spec);
         composing_and_editing(&mut edits, &mut spec);
-        clipboard_and_chat(&mut edits, &mut spec, isolated_clipboard);
+        chat_and_undo(&mut edits, &mut spec);
         drops(&mut edits, &mut spec);
         scrolling(parent, &mut edits, &mut spec);
         native_resources(&mut edits, &mut spec);

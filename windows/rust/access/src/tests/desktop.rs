@@ -164,11 +164,50 @@ unsafe fn fixture(desktop: usize) {
 
     // Cross the real UIA core and WM_GETOBJECT boundary on an MTA client.
     // Its only starting point is this fixture's own synthetic window.
+    // Some Windows service sessions acknowledge SetFocus on *every* stock EDIT
+    // but never transfer the keyboard focus. Keep an unmodified control for
+    // comparison on this same private desktop. No process-wide focus hooks.
+    let reference = CreateWindowExW(
+        0,
+        w!("STATIC"),
+        null(),
+        WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+        640,
+        70,
+        300,
+        70,
+        null_mut(),
+        null_mut(),
+        instance,
+        null(),
+    );
+    let plain = CreateWindowExW(
+        0,
+        w!("EDIT"),
+        w!("对照"),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+        20,
+        10,
+        250,
+        32,
+        reference,
+        912 as _,
+        instance,
+        null(),
+    );
+    assert!(!reference.is_null() && !plain.is_null());
+    assert_ne!(IsWindowVisible(plain), 0);
+    SetActiveWindow(hwnd);
+    SetFocus(hwnd);
+    assert_eq!(GetFocus(), hwnd);
+    let plain_handle = plain as isize;
     let (tx, native_focus) = mpsc::sync_channel(1);
+    let (compare, reference_focus) = mpsc::sync_channel(1);
+    let (request, transfer) = mpsc::channel();
     let client = thread::spawn(move || {
         let _com = enter_private_desktop(desktop, COINIT_MULTITHREADED);
         assert!(Access::new(raw).is_err());
-        exercise_client(raw, native_focus);
+        exercise_client(raw, native_focus, plain_handle, reference_focus, request);
     });
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut events = vec![];
@@ -203,6 +242,13 @@ unsafe fn fixture(desktop: usize) {
             drain(&mut access);
         }
         drain(&mut access);
+        if GetFocus() == plain {
+            let _ = compare.try_send(());
+        }
+        if let Ok(target) = transfer.try_recv() {
+            assert_eq!(target, edit as isize);
+            SetFocus(edit);
+        }
         if GetFocus() == edit {
             let _ = tx.try_send(());
         }
@@ -212,6 +258,7 @@ unsafe fn fixture(desktop: usize) {
         assert!(Instant::now() < deadline, "fixture client timed out");
         MsgWaitForMultipleObjectsEx(0, null(), 25, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     }
+    assert_ne!(DestroyWindow(reference), 0);
     if let Err(error) = client.join() {
         std::panic::resume_unwind(error);
     }
@@ -346,7 +393,13 @@ impl IUIAutomationPropertyChangedEventHandler_Impl for Changed_Impl {
     }
 }
 
-unsafe fn exercise_client(raw: isize, native_focus: mpsc::Receiver<()>) {
+unsafe fn exercise_client(
+    raw: isize,
+    native_focus: mpsc::Receiver<()>,
+    plain: isize,
+    reference_focus: mpsc::Receiver<()>,
+    request: mpsc::Sender<isize>,
+) {
     let uia: IUIAutomation2 =
         CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
     uia.SetConnectionTimeout(4000).unwrap();
@@ -413,7 +466,25 @@ unsafe fn exercise_client(raw: isize, native_focus: mpsc::Receiver<()>) {
     // On a non-input desktop the stock EDIT proxy's HasKeyboardFocus uses
     // foreground status. Verify actual Win32 focus on the owning UI thread.
     native.SetFocus().unwrap();
-    native_focus.recv_timeout(Duration::from_secs(3)).unwrap();
+    if let Err(reason) = native_focus.recv_timeout(Duration::from_secs(3)) {
+        assert_eq!(reason, mpsc::RecvTimeoutError::Timeout);
+        // A failure specific to the EasyDDL tree is a regression. If even the
+        // plain Win32 EDIT can't receive UIA focus, test the real HWND exposed
+        // by the UIA peer and verify focus transfer on the owner thread.
+        let reference = uia.ElementFromHandle(ComHwnd(plain as _)).unwrap();
+        assert!(reference.CurrentIsKeyboardFocusable().unwrap().as_bool());
+        reference.SetFocus().unwrap();
+        assert_eq!(
+            reference_focus.recv_timeout(Duration::from_secs(3)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "stock EDIT accepted focus but the EasyDDL EDIT did not"
+        );
+        eprintln!("UIA could not focus either EDIT. Checking native focus by the UIA handle.");
+        request
+            .send(native.CurrentNativeWindowHandle().unwrap().0 as isize)
+            .unwrap();
+        native_focus.recv_timeout(Duration::from_secs(3)).unwrap();
+    }
     assert!(!painted[0].CurrentHasKeyboardFocus().unwrap().as_bool());
     let bounds = painted[0].CurrentBoundingRectangle().unwrap();
     assert_eq!(
