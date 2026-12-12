@@ -6,6 +6,9 @@ import app.easyddl.core.HomeworkDates;
 import app.easyddl.core.Intake;
 import app.easyddl.core.WidgetAgenda;
 
+import javax.swing.JLabel;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -24,7 +27,28 @@ public final class DesktopCardCases {
         discoveryEligibility();
         arrowSubmissionRouting();
         nextThreeFillsAfterCompletion();
-        System.out.println("PASS desktop card discovery preferences, one-time eligibility, arrow submission routing and next-item fill");
+        SwingUtilities.invokeAndWait(DesktopCardCases::countdownRollover);
+        System.out.println("PASS desktop card discovery preferences, one-time eligibility, arrow submission routing, next-item fill and countdown rollover");
+    }
+
+    private static void countdownRollover() {
+        var card = new JPanel();
+        var label = new JLabel("1h");
+        card.add(label);
+        card.setSize(314, 88);
+        check(!DesktopDeadlineCard.validateForSnapshot(card), "do not capture a card without a peer");
+        card.addNotify();
+        try {
+            card.validate();
+            int oldWidth = label.getWidth();
+            label.setText("1 day 23 hours");
+            card.invalidate();
+            check(DesktopDeadlineCard.validateForSnapshot(card), "revalidate a displayed card on countdown change");
+            check(label.getWidth() > oldWidth, "capture the updated label bounds");
+        } finally {
+            card.removeNotify();
+        }
+        check(!DesktopDeadlineCard.validateForSnapshot(card), "do not capture a disposed card");
     }
 
     private static void discoveryPreferences(Path root) throws Exception {

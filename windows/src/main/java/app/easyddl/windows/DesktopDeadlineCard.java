@@ -109,8 +109,18 @@ final class DesktopDeadlineCard {
 
     String standbyFrame(List<WidgetAgenda.Row> expected) {
         if (!enabled()) return "";
-        if (!canStandby() || !expected.equals(shown) || !window.isValid()) return null;
+        if (!canStandby() || !expected.equals(shown)) return null;
+        // A time boundary can fall between the last maintenance tick and the snapshot.
+        updateCountdown(expected);
+        if (!validateForSnapshot(window)) return null;
         return ResidentCard.paint(AssignmentHost.window(nativeAnchor), window, rows, close, shown.size());
+    }
+
+    static boolean validateForSnapshot(Container card) {
+        // Changing the label invalidates ancestors above Swing's validation root. Without
+        // another resize the top-level window can otherwise stay invalid indefinitely.
+        if (!card.isValid() && card.isDisplayable()) card.validate();
+        return card.isValid();
     }
 
     void resumePosition(Point physical, int count) {
@@ -214,12 +224,16 @@ final class DesktopDeadlineCard {
         if (previous != null) previous.dispose();
     }
 
-    void refresh() {
-        if (window == null) return;
-        var current = entries.get();
+    private void updateCountdown(List<WidgetAgenda.Row> current) {
         String remaining = WidgetAgenda.countdown(current, System.currentTimeMillis(), ZoneId.systemDefault());
         if (!remaining.equals(countdown.getText())) countdown.setText(remaining);
         countdown.setVisible(!remaining.isEmpty());
+    }
+
+    void refresh() {
+        if (window == null) return;
+        var current = entries.get();
+        updateCountdown(current);
         if (current.equals(shown)) return;
         var focused = window.getFocusOwner();
         Object ref = focused instanceof JButton button ? button.getClientProperty("agenda.ref") : null;
