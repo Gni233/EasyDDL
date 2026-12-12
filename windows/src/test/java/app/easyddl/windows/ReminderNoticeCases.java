@@ -66,6 +66,8 @@ public final class ReminderNoticeCases {
                 : List.of(ReminderSchedule.at(due, 120));
         check(inbox.reminderTimes(item, null).equals(times), "fixture uses the expected reminder schedule");
         for (long at : times) {
+            check(inbox.nextReminder(at - 1) == at && inbox.dueReminders(at - 1).isEmpty(),
+                    "a scheduled wake must not deliver or consume a future reminder");
             var pending = inbox.dueReminders(at);
             check(pending.size() == 1 && pending.equals(inbox.dueReminders(at)), "looking up a reminder has no side effect");
             inbox.deliverReminders(at, offer -> false);
@@ -75,6 +77,7 @@ public final class ReminderNoticeCases {
             inbox = new DesktopInbox(file, ZoneOffset.UTC);
             check(inbox.dueReminders(at).isEmpty(), "successful delivery is acknowledged across restarts");
         }
+        check(inbox.nextReminder(times.getLast()) == Long.MAX_VALUE, "no redundant wake after final reminder");
     }
 
     private static void check(boolean condition, String description) {

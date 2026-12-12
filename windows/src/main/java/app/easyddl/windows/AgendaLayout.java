@@ -21,6 +21,32 @@ final class AgendaLayout {
     static final int NAV_DETAIL_BOTTOM = NAV_DOCK_OFFSET + NAV_SURFACE_MARGIN + NAV_SURFACE_HEIGHT + 2;
     /** Breathing room between an auto-revealed row and the floating surface. */
     static final int NAV_DOCK_GAP = 8;
+    static final int AXIS_ROW = 36;
+    static final int AXIS_SINGLE_LINE = 24;
+    private static final int HEADER_AND_READING_SPACE = 360;
+
+    /** Use a single line only when a dense semester would push the deadline under the dock.
+     * The result is independent of the dates currently passing through the viewport. */
+    static int timelineRow(int frameHeight, int rows) {
+        return rows >= 3 && 65 + rows * AXIS_ROW > frameHeight - HEADER_AND_READING_SPACE
+                ? AXIS_SINGLE_LINE : AXIS_ROW;
+    }
+
+    static int timelineHeight(int frameHeight, int content) {
+        return Math.min(content, Math.max(145, Math.min(frameHeight / 2, frameHeight - HEADER_AND_READING_SPACE)));
+    }
+
+    /** Keep the last few controls on the side of the reading column clear of the dock.
+     * This only uses horizontal geometry so scrolling cannot move a button under the pointer. */
+    static boolean trailingActions(int width, int content, int dockCenter) {
+        int radius = 139;
+        int start = dockCenter - radius, end = dockCenter + radius;
+        return content > 0 && start < content && end > 0 && width - content >= end;
+    }
+
+    static int firstDivider(int width) {
+        return Math.clamp(width / 2 - 120, 240, DEFAULT_DIVIDER);
+    }
     /** Compact transient undo bar that never becomes a full-width banner. */
     static final int FEEDBACK_HEIGHT = 34;
     static final int FEEDBACK_MAX_WIDTH = 480;

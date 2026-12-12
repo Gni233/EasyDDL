@@ -26,6 +26,23 @@ public final class HomeworkIntakeExampleCases {
                 && !IntakeConnections.homeworkMergeSummary(rule).isEmpty(),
                 "prepare UCAS and both chat sources together, including connection actions and automatic deduplication");
         var items = local.items();
+        var preview = IntakeOverview.of(local, local.prepare());
+        require(preview != null && preview.fields().equals(List.of(
+                new IntakeOverview.Field("范围", "国科大在线、微信、QQ 的作业"),
+                new IntakeOverview.Field("标题", "学科:章次/内容"),
+                new IntakeOverview.Field("提醒", "提前 24 小时、2 小时各提醒一次"))),
+                "review names the enabled course provider, final title and both reminders");
+        require(!preview.details(rule).contains("默认提前") && preview.note().contains("合并"),
+                "review cannot contradict the effective item reminder plan");
+        var conversation = new IntakeConversation();
+        conversation.send("已处理的请求");
+        conversation.reply("已处理");
+        conversation.send(InstructionPlan.INTAKE_EXAMPLE);
+        conversation.reply("已生成规则预览。");
+        conversation.withdrawPreview("已生成规则预览。");
+        conversation.withdrawPreview("已生成规则预览。");
+        require(conversation.turns().size() == 1 && conversation.latestMessage().equals("已处理的请求"),
+                "adjusting removes only the withdrawn preview and preserves previous turns");
         var chapter = homework("离散数学第8章 关系与函数");
         var noChapter = homework("关系与函数");
         require(items.apply(chapter).title().equals("离散数学:第8章/关系与函数")

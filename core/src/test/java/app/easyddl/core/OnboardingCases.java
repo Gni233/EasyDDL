@@ -44,6 +44,13 @@ public final class OnboardingCases {
         check(state.skip() == Step.DESKTOP_CARD, "skip moves on without evidence");
         check(state.skip() == Step.REMINDER, "skip is repeatable");
         check(state.back() == Step.DESKTOP_CARD, "back after a skip works");
+        var evidence = new Evidence(true, false, false);
+        check(state.back(evidence) == Step.ADD_HOMEWORK, "review the import");
+        check(state.afterRefresh(evidence) == Step.ADD_HOMEWORK, "timer must not undo back");
+        check(state.afterRefresh(evidence) == Step.ADD_HOMEWORK, "same on the next tick");
+        check(state.advance(evidence) && state.step() == Step.DESKTOP_CARD, "explicit next during review");
+        check(state.afterRefresh(new Evidence(true, true, false)) == Step.REMINDER,
+                "newly completed step advances automatically");
 
         check(OnboardingState.resume(Step.ADD_HOMEWORK, new Evidence(true, true, false)) == Step.REMINDER,
                 "restart walks past steps whose real evidence already holds");

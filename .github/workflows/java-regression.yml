@@ -20,3 +20,23 @@ jobs:
       - name: Run shared and Windows Java regressions
         shell: pwsh
         run: ./tools/Test-Java.ps1
+      - name: Test Windows resident
+        shell: bash
+        run: |
+          cargo fmt --manifest-path windows/resident/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path windows/resident/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path windows/resident/Cargo.toml
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile Android app, resources and run lint
+        run: bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug

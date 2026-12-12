@@ -19,6 +19,7 @@ public final class SourceStatisticsCases {
         unknownHistoryRemainsVisible();
         daylightSavingDoesNotShiftTheDays();
         healthTermsMatchBothPlatforms();
+        statusReportsOnlyConfiguredAndVerifiedSources();
         System.out.println("PASS source statistics: real intake dates, deduplication, honest coverage, automatic health and local calendar");
     }
 
@@ -107,6 +108,25 @@ public final class SourceStatisticsCases {
                         && SourceStatistics.Health.PAUSED.label.equals("已暂停")
                         && SourceStatistics.Health.UNKNOWN.label.equals("待检查"),
                 "both platforms share one state word per health");
+    }
+
+    private static void statusReportsOnlyConfiguredAndVerifiedSources() {
+        var unconfigured = new SourceStatistics.NamedConnection("微信",
+                new SourceStatistics.Connection("chat", false, false, false, SourceStatistics.Health.UNKNOWN, 0, 0, false));
+        require(SourceStatistics.brief(NOW, List.of(unconfigured)).startsWith("还没有设置"), "no phantom setup");
+        var ok = new SourceStatistics.NamedConnection("校历", connection("feed"));
+        var expired = new SourceStatistics.NamedConnection("课程",
+                new SourceStatistics.Connection("course", true, false, true, SourceStatistics.Health.ATTENTION, NOW, MONDAY, false));
+        var paused = new SourceStatistics.NamedConnection("QQ",
+                new SourceStatistics.Connection("qq", true, false, false, SourceStatistics.Health.PAUSED, MONDAY, MONDAY, true));
+        var partial = new SourceStatistics.NamedConnection("网页",
+                new SourceStatistics.Connection("web", true, true, true, HEALTHY, MONDAY, MONDAY, false));
+        var manual = new SourceStatistics.NamedConnection("群聊",
+                new SourceStatistics.Connection("named", true, true, false, SourceStatistics.Health.UNKNOWN, MONDAY, MONDAY, true));
+        var busy = new SourceStatistics.NamedConnection("日历",
+                new SourceStatistics.Connection("ics", true, true, true, SourceStatistics.Health.CHECKING, NOW, MONDAY, false));
+        String result = SourceStatistics.brief(NOW, List.of(ok, unconfigured, partial, paused, manual, busy, expired, ok));
+        require(result.equals("课程需处理。\nQQ已暂停。\n日历检查中。\n网页待检查。\n校历自动汇入正常。\n群聊按需检查。"), result);
     }
 
     private static SourceStatistics.Connection connection(String key) {

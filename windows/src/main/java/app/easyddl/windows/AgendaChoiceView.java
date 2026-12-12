@@ -67,7 +67,7 @@ final class AgendaChoiceView {
             @Override protected void paintComponent(Graphics graphics) {
                 super.paintComponent(graphics);
                 if (selected || focused) paintRounded(graphics, 1, 2, getWidth() - 2, getHeight() - 4,
-                        BUTTON_RADIUS, selected ? SELECTED : RAIL, focused ? ACCENT_TEXT : null);
+                        BUTTON_RADIUS, selected ? SELECTED : RAIL, focused ? MUTED : null);
             }
         };
         surface.setOpaque(false);

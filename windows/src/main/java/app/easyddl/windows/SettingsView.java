@@ -190,6 +190,14 @@ final class SettingsView extends JPanel {
 
     static JPanel form() { return column(SURFACE); }
 
+    static JTextArea prompt(String value) {
+        var text = status(value);
+        text.setFont(font(BODY_SIZE, false));
+        text.setForeground(BODY);
+        text.setFocusable(false);
+        return text;
+    }
+
     static JTextArea status(String value) {
         var text = new JTextArea(value) {
             @Override public Dimension getPreferredSize() {
@@ -284,7 +292,7 @@ final class SettingsView extends JPanel {
             @Override public void paintBorder(Component owner, Graphics canvas, int x, int y, int width, int height) {
                 var g = (Graphics2D) canvas.create();
                 g.translate(x, y);
-                rounded(g, width, height, BUTTON_RADIUS, null, owner.hasFocus() ? ACCENT_TEXT : EDGE);
+                rounded(g, width, height, BUTTON_RADIUS, null, owner.hasFocus() ? MUTED : EDGE);
                 g.dispose();
             }
         };

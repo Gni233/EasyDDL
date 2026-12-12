@@ -4,6 +4,7 @@ import app.easyddl.core.ReleaseUpdates;
 import app.easyddl.core.UpdateSession;
 
 import java.awt.Desktop;
+import java.awt.Dimension;
 import java.awt.BorderLayout;
 import java.awt.FlowLayout;
 import java.awt.Graphics;
@@ -52,8 +53,9 @@ final class WindowsUpdates implements AutoCloseable {
     private JLabel message;
     private JButton primary, refresh, notes;
     private JProgressBar progress;
-    private JPanel notice;
+    private JPanel notice, noticeActions;
     private JLabel noticeText;
+    private JProgressBar noticeProgress;
     private JButton installNotice, downloadNotice, muteNotice;
 
     WindowsUpdates(Path data, JFrame frame, Consumer<UpdateSession.InstallAction> restart,
@@ -67,6 +69,8 @@ final class WindowsUpdates implements AutoCloseable {
         checks.setInitialDelay(750);
         noticeTimeout.setRepeats(false);
     }
+
+    boolean busy() { return update.screen().busy(); }
 
     void start() {
         if (ReleaseUpdates.validVersion(version)) {
@@ -89,8 +93,7 @@ final class WindowsUpdates implements AutoCloseable {
         notice.setBorder(BorderFactory.createEmptyBorder(SPACING_MEDIUM, SPACING_MEDIUM, SPACING_MEDIUM, SPACING_MEDIUM));
         noticeText = label("", BODY_SIZE, INK, true);
         notice.add(noticeText, BorderLayout.NORTH);
-        var actions = SettingsView.actions(SURFACE, FlowLayout.LEADING);
-        actions.setOpaque(false);
+        noticeActions = SettingsView.actions(SURFACE, FlowLayout.LEADING);
         installNotice = button("下载并安装", true, event -> {
             noticeTimeout.restart();
             update.downloadAndInstall(this::prepare);
@@ -108,10 +111,15 @@ final class WindowsUpdates implements AutoCloseable {
                 positionNotice();
             }
         });
-        actions.add(installNotice);
-        actions.add(downloadNotice);
-        actions.add(muteNotice);
-        notice.add(actions, BorderLayout.CENTER);
+        noticeActions.add(installNotice);
+        noticeActions.add(downloadNotice);
+        noticeActions.add(muteNotice);
+        noticeProgress = downloadProgress();
+        var controls = new JPanel(new BorderLayout());
+        controls.setOpaque(false);
+        controls.add(noticeActions, BorderLayout.NORTH);
+        controls.add(noticeProgress, BorderLayout.CENTER);
+        notice.add(controls, BorderLayout.CENTER);
         frame.getLayeredPane().add(notice, JLayeredPane.POPUP_LAYER);
         renderNotice(update.screen());
         noticeTimeout.restart();
@@ -127,9 +135,10 @@ final class WindowsUpdates implements AutoCloseable {
         noticeText.setText(state.phase() == UpdateSession.Phase.AVAILABLE && state.feedback().isEmpty()
                 ? "EasyDDL " + state.release().version() + " 可更新" : state.message());
         installNotice.setText(ready ? "安装更新" : "下载并安装");
-        installNotice.setVisible(!state.busy());
+        noticeActions.setVisible(!state.busy());
         downloadNotice.setVisible(state.phase() == UpdateSession.Phase.AVAILABLE);
-        muteNotice.setVisible(!state.busy());
+        noticeProgress.setValue(state.percent());
+        noticeProgress.setVisible(state.phase() == UpdateSession.Phase.DOWNLOADING);
         positionNotice();
     }
 
@@ -151,15 +160,30 @@ final class WindowsUpdates implements AutoCloseable {
         layer.repaint(notice.getBounds());
         notice = null;
         noticeText = null;
+        noticeProgress = null;
+        noticeActions = null;
         installNotice = downloadNotice = muteNotice = null;
+    }
+
+    private static JProgressBar downloadProgress() {
+        var bar = new JProgressBar(0, 100) {
+            @Override public Dimension getPreferredSize() { return new Dimension(230, 6); }
+            @Override public Dimension getMaximumSize() { return new Dimension(Integer.MAX_VALUE, 6); }
+            @Override protected void paintComponent(Graphics g) {
+                paintRounded(g, 0, 0, getWidth(), getHeight(), 3, EDGE, null);
+                paintRounded(g, 0, 0, getWidth() * getPercentComplete(), getHeight(), 3, ACCENT, null);
+            }
+        };
+        bar.setBorderPainted(false);
+        bar.setOpaque(false);
+        bar.getAccessibleContext().setAccessibleName("更新下载进度");
+        return bar;
     }
 
     JPanel settings() {
         var card = SettingsView.card("软件更新");
         message = label("", CAPTION_SIZE, MUTED, false);
-        progress = new JProgressBar(0, 100);
-        progress.setStringPainted(true);
-        progress.getAccessibleContext().setAccessibleName("更新下载进度");
+        progress = downloadProgress();
         primary = button("检查更新", true, event -> update.act(this::prepare));
         refresh = quietButton("重新检查", event -> update.check(false));
         notes = quietButton("发布说明", event -> {
@@ -198,6 +222,7 @@ final class WindowsUpdates implements AutoCloseable {
         progress.setValue(state.percent());
         progress.setVisible(downloading);
         primary.setText(state.action());
+        primary.setVisible(!downloading);
         primary.setEnabled(!state.busy() && ReleaseUpdates.validVersion(version));
         refresh.setVisible(found && !state.busy());
         notes.setVisible(found && !state.busy());

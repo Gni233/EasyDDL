@@ -47,7 +47,7 @@ if (-not (Test-Path -LiteralPath $jpackage)) {
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.172'
+$version = '0.5.173'
 if ($InnoSetupCompiler) {
     $InnoSetupCompiler = (Get-Item -LiteralPath $InnoSetupCompiler).FullName
 }
@@ -144,6 +144,12 @@ try {
         "client=$GitHubAppClientId", "slug=$GitHubAppSlug"
     )
 
+    $icoPath = Join-Path $work 'easyddl.ico'
+    $iconClasspath = "$classes;$JsonJar"
+    $icons = Join-Path $classes 'app/easyddl/windows/icons'
+    & $java -cp $iconClasspath app.easyddl.windows.Workbench --write-icon $icoPath $icons
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icons.' }
+
     $assembly = Join-Path $inputDir 'easyddl.jar'
     $manifest = Join-Path $work 'JarManifest.mf'
     Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName $htmlName $markdownName $tablesName", '')
@@ -154,15 +160,13 @@ try {
     Copy-Item -LiteralPath $markdownJar -Destination (Join-Path $inputDir $markdownName)
     Copy-Item -LiteralPath $tablesJar -Destination (Join-Path $inputDir $tablesName)
 
-    $icoPath = Join-Path $work 'easyddl.ico'
-    $iconClasspath = "$classes;$JsonJar"
-    & $java -cp $iconClasspath app.easyddl.windows.Workbench --write-icon $icoPath
-    if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icon.' }
-
     $packageArgs = @(
         '--type', 'app-image', '--name', 'EasyDDL', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
         '--main-jar', 'easyddl.jar', '--main-class', 'app.easyddl.windows.Workbench', '--icon', $icoPath,
         '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Deasyddl.version=$version",
+        '--java-options', '-Xms12m', '--java-options', '-XX:+UseSerialGC',
+        '--java-options', '-XX:MinHeapFreeRatio=15', '--java-options', '-XX:MaxHeapFreeRatio=30',
+        '--java-options', '-XX:TieredStopAtLevel=1',
         '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
     )
     if ($env:EASYDDL_FEEDBACK_URL) {
@@ -175,6 +179,17 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
 
     $appDir = Join-Path $imageDir 'EasyDDL'
+    $resident = Join-Path $PSScriptRoot 'resident'
+    if (Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue) {
+        $residentTarget = Join-Path $work 'rust'
+        & cargo build --release --locked --manifest-path (Join-Path $resident 'Cargo.toml') --target-dir $residentTarget
+        if ($LASTEXITCODE -ne 0) { throw 'Rust resident build failed.' }
+        Copy-Item -LiteralPath (Join-Path $residentTarget 'release/easyddl-resident.exe') -Destination (Join-Path $appDir 'EasyDDLResident.exe')
+    } elseif ($Release) {
+        throw 'Windows release builds require the Rust MSVC toolchain.'
+    } else {
+        Write-Warning 'Rust toolchain unavailable. This local build will use the built-in tray.'
+    }
     $bridge = Join-Path $appDir 'EasyDDLBridge.exe'
     $nativeDir = Join-Path $PSScriptRoot 'native'
     $nativeSources = @(Get-ChildItem -LiteralPath $nativeDir -Filter '*.cs' -File | ForEach-Object FullName)

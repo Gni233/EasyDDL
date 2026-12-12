@@ -12,12 +12,16 @@
     <include
         layout="@layout/deadline_widget_heading"
         android:layout_width="match_parent"
-        android:layout_height="19dp" />
+        android:layout_height="@dimen/deadline_widget_header_height" />
 
     <TextView
         android:id="@id/deadline_widget_empty"
         android:layout_width="match_parent"
-        android:layout_height="19dp"
+        android:layout_height="24dp"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="9dp"
+        android:autoSizeMaxTextSize="12sp"
+        android:autoSizeStepGranularity="1dp"
         android:gravity="center_vertical"
         android:includeFontPadding="false"
         android:maxLines="1"
@@ -28,6 +32,6 @@
     <include
         layout="@layout/deadline_widget_row"
         android:layout_width="match_parent"
-        android:layout_height="19dp"
+        android:layout_height="24dp"
         android:visibility="gone" />
 </LinearLayout>

@@ -40,6 +40,39 @@ public final class SourceStatistics {
         }
     }
 
+    public record NamedConnection(String label, Connection connection) {}
+
+    /** Compact answer to the general status question. A successful read need not have yielded new items. */
+    public static String brief(long now, Iterable<NamedConnection> rows) {
+        var unique = new LinkedHashMap<String, NamedConnection>();
+        for (var row : rows) if (row.connection().configured()) unique.put(row.connection().key(), row);
+        if (unique.isEmpty()) return "还没有设置汇入来源。可以先用示例选择要接入的平台。";
+        var groups = new java.util.EnumMap<Health, List<String>>(Health.class);
+        var manual = new ArrayList<String>();
+        for (var row : unique.values()) {
+            Connection source = row.connection();
+            var state = source.recentHealth();
+            if (state == Health.HEALTHY && !source.automaticHealthy(now)) state = Health.UNKNOWN;
+            if (state == Health.UNKNOWN && !source.automatic()) {
+                manual.add(row.label());
+                continue;
+            }
+            groups.computeIfAbsent(state, ignored -> new ArrayList<>()).add(row.label());
+        }
+        var lines = new ArrayList<String>();
+        for (var state : List.of(Health.ATTENTION, Health.PAUSED, Health.CHECKING, Health.UNKNOWN, Health.HEALTHY)) {
+            List<String> names = groups.get(state);
+            if (names == null) continue;
+            lines.add(namesForReply(names) + (state == Health.HEALTHY ? "自动汇入正常" : state.label) + "。");
+        }
+        if (!manual.isEmpty()) lines.add(namesForReply(manual) + "按需检查。");
+        return String.join("\n", lines);
+    }
+
+    private static String namesForReply(List<String> names) {
+        return names.size() > 3 ? names.size() + " 个来源" : String.join("、", names);
+    }
+
     /** Multiple sources can supply the same original identity. A missing local intake time is zero. */
     public record Original(String identity, String sourceKey, long intakeAt) {
         public Original {

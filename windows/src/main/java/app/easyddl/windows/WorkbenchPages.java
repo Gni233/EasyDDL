@@ -64,7 +64,18 @@ final class WorkbenchPages extends JLayeredPane {
     }
 
     void hideSpotlight() {
-        if (spotlight != null) spotlight.pause();
+        if (spotlight == null) return;
+        spotlight.dispose();
+        remove(spotlight);
+        spotlight = null;
+        revalidate();
+        repaint();
+    }
+
+    void drawUnderlay(java.awt.Graphics2D g) {
+        workspace.printAll(g);
+        var dock = g.create(navigation.getX(),navigation.getY(),navigation.getWidth(),navigation.getHeight());
+        try { navigation.printAll(dock); } finally { dock.dispose(); }
     }
 
     Spotlight spotlight() {

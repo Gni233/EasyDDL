@@ -782,6 +782,11 @@ final class InboxStore extends SQLiteOpenHelper {
         return capture(source, origin, body, timestamp, chosen, demo, false, null, null, null, null, null);
     }
 
+    Result captureDemoPage(String origin, String text, long time) {
+        return capture(Intake.Source.IMPORT, origin, text, time, null, true,
+                false, "sample-event", null, null, "", null);
+    }
+
     boolean importedOriginal(Intake.Source source, String origin, String body, long time) {
         String day = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString();
         String fingerprint = messageFingerprint("live:", source, trim(origin, 240), day + '\n', trim(body, 12_000));
@@ -1625,6 +1630,16 @@ final class InboxStore extends SQLiteOpenHelper {
             if (previous == null && topicKey != null) previous = find(database, "item_key", topicKey);
             if (previous == null) previous = findGeneral(database, candidate.kind(), demo, action,
                     webTopic || topicPreview || schedule && !calendar && !schedulePublication ? null : feed);
+            // Demo publications have no public URL. Only join an exact, unique copy
+            // inside the demo set. Real notices still require verified provenance.
+            if (previous == null && demo && candidate.kind() == Intake.Kind.EVENT) {
+                try (var matches = database.rawQuery("""
+                        SELECT DISTINCT i.id FROM entries i JOIN evidence e ON i.id=e.entry_id
+                        WHERE i.demo=1 AND i.kind=? AND e.body=? LIMIT 2
+                        """, new String[]{candidate.kind().name(), text})) {
+                    if (matches.getCount() == 1 && matches.moveToFirst()) previous = find(matches.getLong(0));
+                }
+            }
             if (previous == null && schedule && !demo) {
                 String publication = schedulePublication ? ScheduleMatch.publication(sender, text)
                         : !calendar && web && feed != null ? ScheduleMatch.previewPublication(text, candidate.link()) : null;
@@ -2451,6 +2466,15 @@ final class InboxStore extends SQLiteOpenHelper {
                 row.isNull(9) ? null : row.getLong(9), row.getInt(10) == 1, row.isNull(11) ? null : row.getLong(11),
                 row.getInt(12) == 1, GeneralItems.State.decode(row.getString(13)), row.isNull(14) ? null : row.getInt(14),
                 DeadlineEdit.Saved.decode(row.getString(15)));
+    }
+
+    boolean hasIntakeOriginals(long since) {
+        try (var rows = getReadableDatabase().rawQuery("""
+                SELECT 1 FROM evidence v JOIN entries e ON e.id=v.entry_id
+                WHERE e.demo=0 AND v.source <> 'IMPORT' AND v.timestamp >= ? LIMIT 1
+                """, new String[]{Long.toString(since)})) {
+            return rows.moveToFirst();
+        }
     }
 
     List<app.easyddl.core.IntakeExamples.Original> intakeOriginals(long since, Set<String> apps) {

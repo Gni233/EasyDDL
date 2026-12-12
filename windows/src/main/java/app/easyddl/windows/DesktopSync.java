@@ -49,7 +49,13 @@ final class DesktopSync {
     private final GitHubAuthorization authorization;
     private final GitHubSyncSession session;
     private final GitHubSyncSession.Inbox nativeInbox;
-    private final Timer timer = new Timer(300_000, event -> sync());
+    private static final int SYNC_INTERVAL = 300_000;
+    private static final int START_DELAY = 5_000;
+    private long nextSync;
+    private final Timer timer = new Timer(SYNC_INTERVAL, event -> {
+        nextSync = System.currentTimeMillis() + SYNC_INTERVAL;
+        sync();
+    });
     private final JPanel content = column(SURFACE);
     private final JPanel actions = SettingsView.actions(SURFACE, FlowLayout.LEFT);
     private final javax.swing.JTextArea message = SettingsView.status("");
@@ -118,12 +124,38 @@ final class DesktopSync {
         sourceActions.setVisible(count > 0);
     }
 
-    void start() {
+    private void start() { start(false); }
+
+    void start(boolean resuming) {
         if (available()) request("正在读取同步设置…", session::status, checked -> {
-            timer.setInitialDelay(5_000);
-            timer.start();
+            long now = System.currentTimeMillis();
+            int delay = firstDelay(checked, now, resuming);
+            nextSync = now + delay;
+            timer.setInitialDelay(delay);
+            timer.restart();
             if (checked.repositoryCheckPending()) finishSetup();
         });
+    }
+
+    // A card action or an earlier deadline can wake us before the next sync is due.
+    // Preserve the regular interval, without keeping the credentials in the resident.
+    static int firstDelay(GitHubSyncSession.Status status, long now, boolean resuming) {
+        if (!resuming || !status.hasSynced() || status.lastSuccess() > now) return START_DELAY;
+        long age = now - status.lastSuccess();
+        return (int) Math.max(START_DELAY, SYNC_INTERVAL - age);
+    }
+
+    static long standbyCheck(GitHubSyncSession.Status status, long scheduled) {
+        if (status == null || status.repositoryCheckPending() || status.repositoryAccessRequired()) return -1;
+        if (status.phase() == GitHubSyncSession.Phase.SIGN_IN) return Long.MAX_VALUE;
+        return status.hasSynced() && scheduled > 0 ? scheduled : -1;
+    }
+
+    long nextCheck() {
+        if (!available()) return Long.MAX_VALUE;
+        if (worker != null || challenge != null || waitForAuthorization || repositoryPageOpened
+                || keyRejected || !error.isEmpty() || !timer.isRunning()) return -1;
+        return standbyCheck(status, nextSync);
     }
 
     void stop() {

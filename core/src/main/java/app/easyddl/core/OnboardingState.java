@@ -65,11 +65,15 @@ public final class OnboardingState {
 
         /** Compact two-line completion copy that survives 320dp + large font without truncation. */
         public String completionText() {
+            return completionText("提醒");
+        }
+
+        public String completionText(String permission) {
             String deadline = deadlineText();
             return "作业" + homeworkCount + "项"
                     + (deadline.equals("暂无") ? " · 最近暂无" : " · 最近" + deadline)
                     + "\n" + (desktopCard ? "卡片已开启" : "卡片未设置")
-                    + " · " + (reminder ? "提醒已开启" : "提醒未设置");
+                    + " · " + permission + (reminder ? "已开启" : "未设置");
         }
 
         private String deadlineText() {
@@ -78,6 +82,7 @@ public final class OnboardingState {
     }
 
     private Step step;
+    private boolean reviewing;
 
     public OnboardingState(Step initial) {
         this.step = initial == null ? Step.ADD_HOMEWORK : initial;
@@ -93,8 +98,22 @@ public final class OnboardingState {
 
     /** Back never re-runs an import and never drops a draft; it only moves the highlight. */
     public Step back() {
+        reviewing = false;
         step = step.previous();
         return step;
+    }
+
+    /** An explicit Back to a completed step must survive the next refresh tick. */
+    public Step back(Evidence evidence) {
+        back();
+        reviewing = evidence != null && evidence.satisfies(step);
+        return step;
+    }
+
+    public Step afterRefresh(Evidence evidence) {
+        if (reviewing && evidence != null && evidence.satisfies(step)) return step;
+        reviewing = false;
+        return resume(step, evidence);
     }
 
     /**
@@ -103,16 +122,19 @@ public final class OnboardingState {
      */
     public boolean advance(Evidence evidence) {
         if (step == Step.DONE || evidence == null || !evidence.satisfies(step)) return false;
+        reviewing = false;
         step = step.next();
         return true;
     }
 
     /** Moves on without claiming the step succeeded; completion copy is read from evidence. */
     public Step skip() {
+        reviewing = false;
         return step = step.next();
     }
 
     public Step skipToDone() {
+        reviewing = false;
         return step = Step.DONE;
     }
 

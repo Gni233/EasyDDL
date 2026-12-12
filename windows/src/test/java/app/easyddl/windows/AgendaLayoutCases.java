@@ -14,7 +14,20 @@ public final class AgendaLayoutCases {
         stableTimelineReferences();
         ringPriority();
         feedbackBar();
+        compactSemester();
         System.out.println("PASS agenda reading width, centred workspace, dock clearance, transient undo bar and stable timeline emphasis");
+    }
+
+    private static void compactSemester() {
+        check(AgendaLayout.timelineRow(575, 6) == 24, "six task rows fit a short window");
+        check(AgendaLayout.timelineRow(575, 2) == 36, "do not condense a quiet week");
+        check(AgendaLayout.timelineRow(750, 6) == 36, "room for full captions");
+        check(AgendaLayout.timelineHeight(575, 209) == 209, "six compact rows need no vertical clipping");
+        check(AgendaLayout.timelineHeight(575, 620) <= 215, "reading space survives a heavy deadline day");
+        check(AgendaLayout.firstDivider(778) == 269 && AgendaLayout.firstDivider(1100) == 308, "short list clears the dock");
+        check(AgendaLayout.trailingActions(398, 158, 46), "right-align away from a centred dock");
+        check(!AgendaLayout.trailingActions(398, 158, 380), "left-align away from a right dock");
+        check(!AgendaLayout.trailingActions(720, 158, 360), "keep natural reading edge when clear");
     }
 
     private static void readingWidth() {

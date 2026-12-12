@@ -26,6 +26,7 @@ import javax.swing.JButton;
 import javax.swing.JFileChooser;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.SwingUtilities;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 
@@ -167,11 +168,13 @@ final class AssignmentDraftForm extends JPanel {
     private void send(String action) {
         if (finish == null) return;
         if (!dirty()) {
-            javax.swing.JOptionPane.showMessageDialog(this, "请先输入答案或添加附件。");
+            SettingsView.dialog(SwingUtilities.getWindowAncestor(this), "作答",
+                    SettingsView.prompt("请先输入答案或添加附件。"), 0, "继续作答");
             return;
         }
-        if (action.equals("submit") && javax.swing.JOptionPane.showConfirmDialog(this, "提交这份作业？",
-                "提交作业", javax.swing.JOptionPane.OK_CANCEL_OPTION) != javax.swing.JOptionPane.OK_OPTION) return;
+        if (action.equals("submit") && SettingsView.dialog(SwingUtilities.getWindowAncestor(this), "提交作业",
+                SettingsView.prompt("确认提交这份作业？\n提交结果以课程平台的回执为准。"),
+                1, "取消", "确认提交") != 1) return;
         finish.accept(action);
     }
     void onChange(Runnable action) { changed = action; }

@@ -11,6 +11,7 @@ import app.easyddl.core.CourseProgress;
 import app.easyddl.core.FeedChecks;
 import app.easyddl.core.FeedRefresh;
 import app.easyddl.core.Intake;
+import app.easyddl.core.InstructionPlan;
 import app.easyddl.core.IntakeConnections;
 import app.easyddl.core.NotificationReplay;
 import app.easyddl.core.SourceStatistics;
@@ -39,16 +40,20 @@ final class SourceHealthScreen {
 
     private SourceHealthScreen() {}
 
-    static Snapshot read(Context context) {
-        var app = context.getApplicationContext();
-        var preferences = new Preferences(app);
-        var snapshot = preferences.ruleSnapshot();
+    static List<Row> connections(Context app, Preferences preferences, InstructionPlan.Snapshot snapshot) {
         var rule = snapshot.intake();
         var rows = new ArrayList<Row>();
         readCourses(app, rule, snapshot.implicitIntakeDefaults(), rows);
         readNotifications(app, preferences, rule, snapshot.implicitIntakeDefaults(), rows);
         readWeb(app, preferences, rule, snapshot.feeds(), rows);
         rows.sort(Comparator.comparingInt(row -> priority(row.connection().recentHealth())));
+        return rows;
+    }
+
+    static Snapshot read(Context context) {
+        var app = context.getApplicationContext();
+        var preferences = new Preferences(app);
+        var rows = connections(app, preferences, preferences.ruleSnapshot());
         var connections = rows.stream().map(Row::connection).collect(java.util.stream.Collectors.toList());
         long now = System.currentTimeMillis();
         var zone = ZoneId.systemDefault();

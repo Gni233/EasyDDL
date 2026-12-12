@@ -279,12 +279,16 @@ public record ItemRules(List<ItemRules.Rule> rules) {
     private enum ActionType { TITLE, PRIORITY, DEADLINE, REMINDER }
     private static final Set<ActionType> PROJECTED_APPLICATION_ACTIONS = EnumSet.of(ActionType.TITLE, ActionType.PRIORITY, ActionType.REMINDER);
 
+    static String titleDescription(String value) {
+        return value.replace("{course}", "学科").replace("{chapter}", "章次")
+                .replace("{content}", "内容").replace("{title}", "原始标题")
+                .replace("{source}", "来源").replace("{date}", "日期").replace("{kind}", "类别");
+    }
+
     private record RuleAction(RuleScope scope, String label, ActionType type, String value) {
         String description() {
             return switch (type) {
-                case TITLE -> "标题用 " + value.replace("{course}", "学科").replace("{chapter}", "章次")
-                        .replace("{content}", "内容").replace("{title}", "原始标题")
-                        .replace("{source}", "来源").replace("{date}", "日期").replace("{kind}", "类别");
+                case TITLE -> "标题用 " + titleDescription(value);
                 case PRIORITY -> "排序" + Priority.valueOf(value).label;
                 case DEADLINE -> "从「" + value + "」后识别截止日期";
                 case REMINDER -> ReminderSchedule.describe(java.util.Arrays.stream(value.split(",")).map(Integer::valueOf)

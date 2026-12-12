@@ -29,7 +29,6 @@ import java.util.function.LongPredicate;
 import javax.swing.BorderFactory;
 import javax.swing.JLabel;
 import javax.swing.JLayeredPane;
-import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.SwingUtilities;
@@ -171,6 +170,11 @@ final class InlineAssignmentPane extends JPanel {
         var draft = drafts.computeIfAbsent(key, this::openDraft);
         draft.actions(action, original);
         return draft;
+    }
+
+    boolean canStandby() {
+        return !closing && active == null && sessions.isEmpty() && preview == null && latestWrites.isEmpty() && pendingWrites.isEmpty()
+                && drafts.values().stream().noneMatch(draft -> draft.dirty() || draft.loading());
     }
 
     boolean hasLocalDraft(String link) {
@@ -397,13 +401,20 @@ final class InlineAssignmentPane extends JPanel {
     boolean confirmLeave() {
         var draft = drafts.get(selectedKey);
         return (active == null || !active.dirty) && (draft == null || !draft.dirty())
-                || confirm("返回这项作业后可以继续编辑当前草稿。", "离开作答页");
+                || confirm("作答还没有在课程平台暂存或提交。\n回到这项作业后，可以继续编辑。", "离开作答页");
+    }
+
+    // A local draft can exist before the first WebView has ever been opened.
+    // Persisting it on this computer is not a receipt from the course platform.
+    boolean hasUnconfirmedAnswer() {
+        return drafts.values().stream().anyMatch(AssignmentDraftForm::dirty)
+                || sessions.values().stream().anyMatch(session -> session.dirty);
     }
 
     void requestExit(boolean separateWindowDirty, Runnable exit) {
         if (closing) return;
-        if ((separateWindowDirty || sessions.values().stream().anyMatch(session -> session.dirty))
-                && !confirm("课程平台尚未确认暂存或提交。已保存在本机的草稿下次可以继续编辑。", "退出 EasyDDL")) return;
+        if ((separateWindowDirty || hasUnconfirmedAnswer())
+                && !confirm("课程平台尚未确认暂存或提交。\n已保存在本机的草稿下次仍可编辑。", "退出 EasyDDL")) return;
         closing = true;
         finishExit(exit);
     }
@@ -417,9 +428,8 @@ final class InlineAssignmentPane extends JPanel {
     }
 
     private boolean confirm(String explanation, String leave) {
-        Object[] choices = {"继续作答", leave};
-        return JOptionPane.showOptionDialog(this, explanation, "作答未保存", JOptionPane.DEFAULT_OPTION,
-                JOptionPane.WARNING_MESSAGE, null, choices, choices[0]) == 1;
+        return SettingsView.dialog(SwingUtilities.getWindowAncestor(this), "作答未保存",
+                SettingsView.prompt(explanation), 0, "继续作答", leave) == 1;
     }
 
     void returnToSummary() {

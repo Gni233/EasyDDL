@@ -97,6 +97,7 @@ final class ChaoxingConnect {
     private final Set<Process> unsavedWorkWindows = new java.util.HashSet<>();
 
     synchronized boolean hasUnsavedAssignment() { return !unsavedWorkWindows.isEmpty(); }
+    synchronized boolean canStandby() { return process == null && workWindows.isEmpty() && unsavedWorkWindows.isEmpty(); }
 
     ChaoxingConnect(ZoneId zone) { this.zone = zone; }
 

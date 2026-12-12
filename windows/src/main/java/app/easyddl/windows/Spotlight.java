@@ -1,446 +1,259 @@
 package app.easyddl.windows;
 
+import app.easyddl.core.GuideLight;
 import app.easyddl.core.SpotlightGeometry;
-import app.easyddl.core.SpotlightGeometry.Layout;
 import app.easyddl.core.SpotlightGeometry.Rect;
 
-import java.awt.AlphaComposite;
-import java.awt.BasicStroke;
-import java.awt.Color;
-import java.awt.Cursor;
-import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.Point;
-import java.awt.RenderingHints;
-import java.awt.event.ActionEvent;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
-import java.awt.geom.Area;
-import java.awt.geom.RoundRectangle2D;
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.*;
+import java.awt.image.*;
 import java.util.function.Supplier;
-import javax.swing.AbstractAction;
-import javax.swing.BorderFactory;
-import javax.swing.Box;
-import javax.swing.BoxLayout;
-import javax.swing.JButton;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
-import javax.swing.JTextArea;
-import javax.swing.KeyStroke;
-import javax.swing.Timer;
 
-/**
- * Windows first-use spotlight. A themed ink scrim at ~50% clears one rounded hole around the real
- * control, with a soft accent halo instead of a test-style white frame. The hint card is a
- * borderless paper surface (radius 14, light shadow, text actions). Motion is 200ms ease-out:
- * scrim fade-in, hole contraction/lerp between steps, content fade and a 6px painted lift. All
- * hit testing uses the final hole and final card bounds from the first frame.
- */
+/** A single neutral veil. The animation changes its radius, never the text or hit regions. */
 final class Spotlight extends JPanel {
     interface Callbacks {
         void back();
-
         void skip();
-
         void primary();
-
-        /** Runs before the lit target's real action so the layer can pause for dialogs. */
-        default void beforeTarget() {}
+        void demo();
+        void beforeTarget();
     }
 
-    private static final int MOTION_MILLIS = 200;
-
     private final Callbacks callbacks;
-    private final Surface card = new Surface();
-    private final JLabel title = new JLabel();
-    private final JTextArea body = new JTextArea(2, 20);
-    private final JButton backButton = textAction("上一步", Theme.MUTED, false);
-    private final JButton skipButton = textAction("跳过", Theme.MUTED, false);
-    private final JButton primaryButton = textAction("完成", Theme.ACCENT, true);
-    private Supplier<Rect> targetRect = () -> null;
-    private Runnable targetAction = () -> {};
-    private Rect hitHole;
-    private Rect fromHole;
-    private Rect toHole;
-    private Rect paintHole;
-    private Rect lastTarget;
-    private float entry = 1f;
-    private float step = 1f;
-    private float press;
-    private float cardAlpha = 1f;
-    private long entryStart;
-    private long stepStart;
-    private long pressStart;
-    private boolean contentChanged;
-    private final Timer motion = new Timer(15, event -> tick());
-    private final Timer remeasure = new Timer(180, event -> refreshTarget());
+    private final Welcome welcome;
+    private final JButton skip, back, primary;
+    private final JPanel hint = new JPanel() {
+        @Override protected void paintComponent(Graphics g) {
+            Theme.paintRounded(g, 0, 0, getWidth(), getHeight(), 14, Theme.SURFACE, null);
+        }
+    };
+    private final JLabel title = Theme.label("", 16, Theme.INK, true);
+    private final JTextArea body = new JTextArea();
+    private Supplier<Rect> rect;
+    private Rect target;
+    private Runnable activate;
+    private boolean first, armed;
+    private BufferedImage blur;
+    private int cachedWidth, cachedHeight;
+    private float progress = 1;
+    private long started;
+    private final Timer animation = new Timer(15, e -> tick());
+    private final Timer position = new Timer(180, e -> measure());
 
     Spotlight(Callbacks callbacks) {
         this.callbacks = callbacks;
         setOpaque(false);
         setLayout(null);
+        setFocusCycleRoot(true);
         setFocusable(true);
-        setCursor(Cursor.getDefaultCursor());
-
-        title.setFont(Theme.font(15, true));
-        title.setForeground(Theme.INK);
+        welcome = new Welcome(this::trigger, callbacks::demo);
+        skip = new JButton(GuideLight.SKIP);
+        skip.setFont(Theme.font(13,false));
+        skip.setForeground(Theme.INK);
+        skip.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        skip.setBorder(BorderFactory.createEmptyBorder(9,12,9,12));
+        skip.setOpaque(false);
+        skip.setContentAreaFilled(false);
+        skip.setRolloverEnabled(true);
+        skip.getModel().addChangeListener(e -> skip.setFont(Theme.font(13,skip.getModel().isRollover())));
+        skip.addActionListener(e -> callbacks.skip());
+        back = Theme.quietButton("上一步", e -> callbacks.back());
+        primary = Theme.button("继续", true, e -> callbacks.primary());
+        hint.setOpaque(false);
+        hint.setLayout(new BorderLayout(0,8));
+        hint.setBorder(BorderFactory.createEmptyBorder(17,19,13,19));
+        hint.add(title, BorderLayout.NORTH);
+        body.setFont(Theme.font(13,false));
         body.setEditable(false);
-        body.setOpaque(false);
-        body.setLineWrap(true);
-        body.setWrapStyleWord(true);
-        body.setFont(Theme.font(13, false));
-        body.setForeground(Theme.BODY);
-        body.setBorder(null);
         body.setFocusable(false);
-        body.setRows(2);
-
-        card.setLayout(new BoxLayout(card, BoxLayout.Y_AXIS));
-        title.setAlignmentX(LEFT_ALIGNMENT);
-        card.add(title);
-        card.add(Box.createVerticalStrut(7));
-        body.setAlignmentX(LEFT_ALIGNMENT);
-        body.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
-        card.add(body);
-        card.add(Box.createVerticalStrut(10));
-        var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 2, 0));
+        body.setLineWrap(true);
+        body.setOpaque(false);
+        body.setBorder(null);
+        body.setForeground(Theme.BODY);
+        hint.add(body,BorderLayout.CENTER);
+        var actions = new JPanel(new FlowLayout(FlowLayout.RIGHT,4,0));
         actions.setOpaque(false);
-        actions.setAlignmentX(LEFT_ALIGNMENT);
-        backButton.setVisible(false);
-        actions.add(backButton);
-        actions.add(skipButton);
-        primaryButton.setVisible(false);
-        actions.add(primaryButton);
-        actions.setMaximumSize(new Dimension(Integer.MAX_VALUE, 44));
-        card.add(actions);
-
-        backButton.addActionListener(event -> callbacks.back());
-        skipButton.addActionListener(event -> callbacks.skip());
-        primaryButton.addActionListener(event -> callbacks.primary());
-        add(card);
-
-        addMouseListener(new MouseAdapter() {
-            @Override public void mousePressed(MouseEvent event) {
-                if (hitHole == null || !hitHole.contains(event.getX(), event.getY())) return;
-                flashPress();
-                callbacks.beforeTarget();
-                targetAction.run();
+        actions.add(back);
+        actions.add(primary);
+        hint.add(actions,BorderLayout.SOUTH);
+        add(welcome);
+        add(hint);
+        add(skip);
+        var pointer = new MouseAdapter() {
+            @Override public void mousePressed(MouseEvent e) { armed = SwingUtilities.isLeftMouseButton(e) && over(e); }
+            @Override public void mouseReleased(MouseEvent e) {
+                boolean inside = armed && over(e);
+                armed = false;
+                if (inside) trigger();
             }
-
-            @Override public void mouseMoved(MouseEvent event) {
-                setCursor(hitHole != null && hitHole.contains(event.getX(), event.getY())
-                        ? Cursor.getPredefinedCursor(Cursor.HAND_CURSOR) : Cursor.getDefaultCursor());
+            @Override public void mouseMoved(MouseEvent e) {
+                setCursor(Cursor.getPredefinedCursor(over(e) ? Cursor.HAND_CURSOR : Cursor.DEFAULT_CURSOR));
             }
-        });
-        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke("ESCAPE"), "skip-guide");
-        getActionMap().put("skip-guide", new AbstractAction() {
-            @Override public void actionPerformed(ActionEvent event) { callbacks.skip(); }
-        });
-        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke("ENTER"), "activate-target");
-        getActionMap().put("activate-target", new AbstractAction() {
-            @Override public void actionPerformed(ActionEvent event) { activate(); }
-        });
-        getInputMap(WHEN_FOCUSED).put(KeyStroke.getKeyStroke("SPACE"), "activate-target-space");
-        getActionMap().put("activate-target-space", new AbstractAction() {
-            @Override public void actionPerformed(ActionEvent event) { activate(); }
-        });
+            private boolean over(MouseEvent e) {
+                return !first && target != null && target.contains(e.getX(),e.getY());
+            }
+        };
+        addMouseListener(pointer);
+        addMouseMotionListener(pointer);
+        addMouseWheelListener(MouseWheelEvent::consume);
+        registerKeyboardAction(e -> callbacks.skip(), KeyStroke.getKeyStroke("ESCAPE"),WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
+        registerKeyboardAction(e -> callbacks.skip(), KeyStroke.getKeyStroke("ESCAPE"),WHEN_FOCUSED);
+        for (String key : new String[]{"ENTER","SPACE"})
+            registerKeyboardAction(e -> trigger(), KeyStroke.getKeyStroke(key),WHEN_FOCUSED);
+    }
+
+    void welcome(String label, boolean replay, Runnable connect) {
+        first = true;
+        welcome.configure(replay ? "下一步" : label, null, !replay);
+        configure(GuideLight.HEADING, GuideLight.EXPLANATION, null, replay ? callbacks::primary : connect);
     }
 
     void stage(String heading, String copy, boolean showBack, String primaryLabel,
                Supplier<Rect> rect, Runnable action) {
-        contentChanged = true;
+        first = false;
         title.setText(heading);
-        body.setText(twoLines(copy));
-        var accessible = getAccessibleContext();
-        if (accessible != null) {
-            accessible.setAccessibleName(heading + "。" + copy.replace('\n', ' '));
-            accessible.setAccessibleDescription("点击高亮区域完成当前步骤；可随时跳过。");
-        }
-        backButton.setVisible(showBack);
-        primaryButton.setVisible(primaryLabel != null && !primaryLabel.isBlank());
-        if (primaryLabel != null && !primaryLabel.isBlank()) primaryButton.setText(primaryLabel);
-        targetRect = rect == null ? () -> null : rect;
-        targetAction = action == null ? () -> {} : action;
-        cardAlpha = toHole == null ? 1f : 0.2f;
+        body.setText(copy);
+        back.setVisible(showBack);
+        primary.setVisible(primaryLabel != null);
+        primary.setText(primaryLabel);
+        configure(heading,copy,rect,action);
+    }
+
+    private void configure(String heading, String copy, Supplier<Rect> rect, Runnable action) {
+        this.rect = rect;
+        activate = action;
+        welcome.setVisible(first);
+        hint.setVisible(!first);
+        skip.setVisible(!"完成".equals(primary.getText()) || first);
+        target = null;
+        blur = null;
+        armed = false;
+        setCursor(Cursor.getDefaultCursor());
+        getAccessibleContext().setAccessibleName(heading + "。" + copy);
         revalidate();
         repaint();
     }
 
+    private void trigger() {
+        if (!isShowing() || activate == null || (!first && target == null)) return;
+        callbacks.beforeTarget();
+        activate.run();
+    }
+
     void start() {
         setVisible(true);
-        remeasure.start();
+        if (!first) position.start();
+        else position.stop();
         requestFocusInWindow();
-        press = 0f;
-        cardAlpha = 1f;
-        if (!Theme.motionEnabled()) {
-            entry = 1f;
-            step = 1f;
-            motion.stop();
-            revalidate();
-            repaint();
-            return;
-        }
-        entry = 0f;
-        entryStart = System.nanoTime();
-        motion.restart();
+        progress = Theme.motionEnabled() ? 0f : 1f;
+        started = System.nanoTime();
+        if (progress < 1) animation.restart();
+        else animation.stop();
         revalidate();
         repaint();
     }
 
     void pause() {
-        motion.stop();
-        remeasure.stop();
+        animation.stop();
+        position.stop();
+        blur = null;
         setVisible(false);
     }
-
-    void resume() {
-        setVisible(true);
-        entry = 1f;
-        step = 1f;
-        cardAlpha = 1f;
-        press = 0f;
-        remeasure.restart();
-        requestFocusInWindow();
-        revalidate();
-        repaint();
-    }
-
-    void dispose() {
-        motion.stop();
-        remeasure.stop();
-    }
-
-    private void activate() {
-        flashPress();
-        callbacks.beforeTarget();
-        targetAction.run();
-    }
-
-    private void flashPress() {
-        if (!Theme.motionEnabled()) return;
-        pressStart = System.nanoTime();
-        motion.restart();
-    }
+    void dispose() { pause(); }
 
     private void tick() {
-        long now = System.nanoTime();
-        if (entry < 1f) {
-            entry = progress(entryStart, now);
-            if (entry >= 1f) entry = 1f;
-        }
-        if (step < 1f) {
-            step = progress(stepStart, now);
-            if (step >= 1f) step = 1f;
-            cardAlpha = (float) (0.2 + 0.8 * easeOut(step));
-        }
-        if (pressStart > 0) {
-            double elapsed = (now - pressStart) / 1_000_000.0;
-            press = elapsed < 80 ? (float) (elapsed / 80) : (float) Math.max(0, 1 - (elapsed - 80) / 80);
-            if (elapsed >= 160) {
-                pressStart = 0;
-                press = 0;
-            }
-        }
-        paintHole = SpotlightGeometry.lerp(fromHole, toHole, easeOut(step));
-        if (entry >= 1f && step >= 1f && pressStart == 0) motion.stop();
+        progress = Math.min(1f,(System.nanoTime()-started)/1_000_000f/(first ? GuideLight.ENTRY_MS : 220));
+        if (progress == 1) animation.stop();
         repaint();
     }
 
-    private float progress(long started, long now) {
-        return (float) Math.min(1, Math.max(0, (now - started) / 1_000_000.0 / MOTION_MILLIS));
-    }
-
-    private void refreshTarget() {
-        Rect next = currentTarget();
-        if (next == null ? lastTarget == null : next.equals(lastTarget)) return;
-        lastTarget = next;
-        revalidate();
-        repaint();
-    }
-
-    private Rect currentTarget() {
-        try {
-            return targetRect.get();
-        } catch (RuntimeException gone) {
-            return null;
+    private void measure() {
+        if (!first && !java.util.Objects.equals(target, rect.get())) {
+            blur = null;
+            revalidate();
+            repaint();
         }
     }
 
     @Override public void doLayout() {
-        int width = getWidth();
-        int height = getHeight();
-        if (width <= 0 || height <= 0) return;
-        Rect target = currentTarget();
-        lastTarget = target;
-        if (target == null) target = new Rect(width / 2 - 40, height / 2 - 20, 80, 40);
-        int cardWidth = Math.min(360, Math.max(200, width - 32));
-        body.setSize(cardWidth - 36, 40);
-        int fontHeight = body.getFontMetrics(body.getFont()).getHeight();
-        int bodyHeight = Math.min(2, Math.max(1, body.getText().split("\n", -1).length)) * fontHeight + 4;
-        body.setMaximumSize(new Dimension(Integer.MAX_VALUE, bodyHeight));
-        body.setPreferredSize(new Dimension(cardWidth - 36, bodyHeight));
-        card.setSize(cardWidth, card.getPreferredSize().height);
-        Layout layout = SpotlightGeometry.place(target, width, height,
-                new Rect(12, 12, Math.max(0, width - 24), Math.max(0, height - 24)),
-                cardWidth, card.getPreferredSize().height);
-        Rect finalHole = layout.hole();
-        hitHole = finalHole;
-        boolean moved = toHole == null || !finalHole.equals(toHole);
-        if (moved) {
-            fromHole = toHole == null ? expand(finalHole, 18) : toHole;
-            toHole = finalHole;
-            if (Theme.motionEnabled()) {
-                step = 0f;
-                stepStart = System.nanoTime();
-                motion.restart();
-            } else {
-                step = 1f;
-            }
+        int w = getWidth(), h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        var size = skip.getPreferredSize();
+        skip.setBounds(w - size.width - 26,first ? h-size.height-22 : 18,size.width,size.height);
+        if (first) {
+            Dimension pref = welcome.getPreferredSize();
+            welcome.setBounds((w-pref.width)/2,(h-pref.height)/2,pref.width,pref.height);
+            return;
         }
-        // A pure move (scroll/resize) must not fade the readable copy; only a real step change
-        // starts at low alpha in stage().
-        if (!contentChanged || !moved || !Theme.motionEnabled()) cardAlpha = 1f;
-        contentChanged = false;
-        paintHole = SpotlightGeometry.lerp(fromHole, toHole, easeOut(step));
-        Rect placed = layout.card();
-        card.setBounds(placed.x(), placed.y(), placed.width(), placed.height());
+        target = rect.get();
+        Rect anchor = target == null ? new Rect(w/2-1,h/2,2,1) : target;
+        int width = Math.min(w - 32, 342);
+        body.setSize(width - 38,Short.MAX_VALUE);
+        int height = hint.getPreferredSize().height;
+        Rect box = SpotlightGeometry.place(anchor,w,h,new Rect(16,16,w-32,h-32),width,height).card();
+        hint.setBounds(box.x(),box.y(),box.width(),box.height());
+        if (skip.getBounds().intersects(hint.getBounds()) ||
+                skip.getBounds().intersects(anchor.x(),anchor.y(),anchor.width(),anchor.height()))
+            skip.setLocation(22,h-size.height-20);
     }
 
-    private static Rect expand(Rect rect, int amount) {
-        return new Rect(rect.x() - amount, rect.y() - amount,
-                rect.width() + amount * 2, rect.height() + amount * 2);
-    }
-
-    private static double easeOut(double t) {
-        double clamped = Math.max(0, Math.min(1, t));
-        double remaining = 1 - clamped;
-        return 1 - remaining * remaining * remaining;
-    }
-
-    @Override protected void paintComponent(Graphics graphics) {
-        Graphics2D canvas = (Graphics2D) graphics.create();
+    /** Capture only our own two layers, once per stage/size. Downsampling keeps
+     * the separable blur small even on a 4K monitor. No desktop screenshots. */
+    private BufferedImage backdrop(int w, int h) {
+        if (blur != null && cachedWidth == w && cachedHeight == h) return blur;
+        if (!(getParent() instanceof WorkbenchPages pages)) return null;
+        int smallW = Math.max(8,w/5), smallH = Math.max(8,h/5);
+        var sample = new BufferedImage(smallW,smallH,BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = sample.createGraphics();
         try {
-            canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            Rect hole = paintHole;
-            Area dim = new Area(new java.awt.Rectangle(0, 0, getWidth(), getHeight()));
-            if (hole != null) dim.subtract(new Area(round(hole, radius(hole))));
-            canvas.setComposite(AlphaComposite.SrcOver.derive(0.50f * entry));
-            canvas.setColor(scrimColor());
-            canvas.fill(dim);
-            if (hole != null) {
-                // Feather the cut edge inward so the breathing room reads as a gradient rather
-                // than a sharp white frame; no test-style outline is drawn.
-                Graphics2D feather = (Graphics2D) canvas.create();
+            g.setColor(Theme.PAPER);
+            g.fillRect(0,0,smallW,smallH);
+            g.scale((double)smallW/w,(double)smallH/h);
+            pages.drawUnderlay(g);
+        } finally { g.dispose(); }
+        float[] weights = {.0625f,.25f,.375f,.25f,.0625f};
+        var x = new ConvolveOp(new Kernel(5,1,weights),ConvolveOp.EDGE_NO_OP,null);
+        var y = new ConvolveOp(new Kernel(1,5,weights),ConvolveOp.EDGE_NO_OP,null);
+        blur = y.filter(x.filter(sample,null),null);
+        cachedWidth = w;
+        cachedHeight = h;
+        return blur;
+    }
+
+    @Override protected void paintComponent(Graphics canvas) {
+        int w = getWidth(), h = getHeight();
+        if (w < 1 || h < 1) return;
+        var g = (Graphics2D) canvas.create();
+        try {
+            Color paper = Theme.PAPER;
+            var image = backdrop(w,h);
+            float cx = first || target == null ? w/2f : target.centerX();
+            float cy = first || target == null ? h/2f : target.centerY();
+            float radius = first || target == null ? GuideLight.opening(w,h,progress)
+                    : GuideLight.target(target.width(),target.height()) * (1.22f-.22f*progress);
+            if (image != null) {
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.drawImage(image,0,0,w,h,null);
+            }
+            if (first) {
+                g.setPaint(new RadialGradientPaint(cx,cy,Math.max(300,radius),
+                        new float[]{0f,.52f,1f},new Color[]{paper,paper,new Color(paper.getRGB() & 0xffffff,true)}));
+                g.fillRect(0,0,w,h);
+            } else if (target != null && getParent() instanceof WorkbenchPages pages) {
+                var live = (Graphics2D)g.create();
                 try {
-                    feather.clip(round(hole, radius(hole)));
-                    feather.setStroke(new BasicStroke(1.6f));
-                    feather.setColor(scrimColor());
-                    for (int index = 0; index < 10; index++) {
-                        int inset = index + 1;
-                        float alpha = 0.50f * 0.90f * (1 - index / 10f) * entry;
-                        Rect ring = new Rect(hole.x() + inset, hole.y() + inset,
-                                hole.width() - inset * 2, hole.height() - inset * 2);
-                        if (ring.width() <= 0 || ring.height() <= 0) break;
-                        feather.setComposite(AlphaComposite.SrcOver.derive(alpha));
-                        feather.draw(round(ring, Math.max(0, radius(ring))));
-                    }
-                } finally {
-                    feather.dispose();
-                }
-                for (int index = 0; index < 3; index++) {
-                    float alpha = (24 - index * 7) / 255f * entry;
-                    Rect ring = new Rect(hole.x() - index * 2, hole.y() - index * 2,
-                            hole.width() + index * 4, hole.height() + index * 4);
-                    canvas.setComposite(AlphaComposite.SrcOver.derive(alpha));
-                    canvas.setColor(Theme.ACCENT);
-                    canvas.setStroke(new BasicStroke(3 + index * 2));
-                    canvas.draw(round(ring, radius(ring)));
-                }
-                if (press > 0) {
-                    canvas.setComposite(AlphaComposite.SrcOver.derive(0.16f * press));
-                    canvas.setColor(Theme.ACCENT);
-                    canvas.fill(round(hole, radius(hole)));
-                }
+                    // Keep the real action sharp. All input stays with the overlay.
+                    live.clipRect(target.x()-2,target.y()-2,target.width()+4,target.height()+4);
+                    pages.drawUnderlay(live);
+                } finally { live.dispose(); }
             }
-        } finally {
-            canvas.dispose();
-        }
-    }
-
-    private static Color scrimColor() {
-        Color ink = Theme.INK, paper = Theme.PAPER;
-        return luminance(ink) <= luminance(paper) ? ink : paper;
-    }
-
-    private static double luminance(Color color) {
-        return 0.2126 * color.getRed() + 0.7152 * color.getGreen() + 0.0722 * color.getBlue();
-    }
-
-    private static float radius(Rect hole) {
-        return Math.min(SpotlightGeometry.RADIUS, hole.height() / 2f);
-    }
-
-    private static RoundRectangle2D round(Rect rect, float radius) {
-        return new RoundRectangle2D.Float(rect.x(), rect.y(), rect.width(), rect.height(),
-                radius * 2, radius * 2);
-    }
-
-    @Override protected void paintChildren(Graphics graphics) {
-        Graphics2D canvas = (Graphics2D) graphics.create();
-        try {
-            // Paint-only lift/fade: the card's hit bounds stay final from the first frame.
-            canvas.setComposite(AlphaComposite.SrcOver.derive(Math.max(0.2f, cardAlpha)));
-            canvas.translate(0, (1 - Math.min(entry, step)) * 6);
-            super.paintChildren(canvas);
-        } finally {
-            canvas.dispose();
-        }
-    }
-
-    private static String twoLines(String copy) {
-        if (copy == null) return "";
-        String[] lines = copy.strip().split("\n");
-        if (lines.length <= 2) return String.join("\n", lines);
-        return lines[0] + "\n" + lines[1];
-    }
-
-    private static JButton textAction(String label, Color color, boolean strong) {
-        JButton button = new JButton(label);
-        button.setContentAreaFilled(false);
-        button.setBorderPainted(false);
-        button.setFocusPainted(false);
-        button.setOpaque(false);
-        button.setForeground(color);
-        button.setFont(Theme.font(13, strong));
-        button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        button.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
-        return button;
-    }
-
-    /** Borderless paper surface with a light shadow; no white outline or dialog chrome. */
-    private static final class Surface extends JPanel {
-        Surface() {
-            setOpaque(false);
-            setBorder(BorderFactory.createEmptyBorder(16, 18, 12, 18));
-        }
-
-        @Override protected void paintComponent(Graphics graphics) {
-            Graphics2D canvas = (Graphics2D) graphics.create();
-            try {
-                canvas.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                for (int depth = 6; depth >= 1; depth--) {
-                    canvas.setComposite(AlphaComposite.SrcOver.derive(0.018f * depth));
-                    canvas.setColor(Color.BLACK);
-                    canvas.fill(new RoundRectangle2D.Float(2, 2 + depth, getWidth() - 4, getHeight() - 4, 28, 28));
-                }
-                canvas.setComposite(AlphaComposite.SrcOver);
-                canvas.setColor(Theme.SURFACE);
-                canvas.fill(new RoundRectangle2D.Float(0, 0, getWidth() - 2, getHeight() - 4, 28, 28));
-            } finally {
-                canvas.dispose();
-            }
-            super.paintComponent(graphics);
-        }
+            int[] stops = GuideLight.colors(paper.getRed()<128);
+            var colors = new Color[stops.length];
+            for (int i=0;i<stops.length;i++) colors[i]=new Color(stops[i],true);
+            g.setPaint(new RadialGradientPaint(cx,cy,radius,GuideLight.stops(),colors));
+            if (!first) g.setComposite(AlphaComposite.SrcOver.derive(.75f+.25f*progress));
+            g.fillRect(0,0,w,h);
+        } finally { g.dispose(); }
     }
 }

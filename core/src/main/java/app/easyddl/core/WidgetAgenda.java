@@ -34,6 +34,15 @@ public final class WidgetAgenda {
     private WidgetAgenda() {}
 
     public static List<Row> nextThree(Iterable<Candidate> candidates, long now, ZoneId zone) {
+        return upcoming(candidates, now, zone, ITEM_LIMIT);
+    }
+
+    /** Scrollable launcher widgets measure their own viewport. Do not cap them at the tray's three slots. */
+    public static List<Row> upcoming(Iterable<Candidate> candidates, long now, ZoneId zone) {
+        return upcoming(candidates, now, zone, Integer.MAX_VALUE);
+    }
+
+    private static List<Row> upcoming(Iterable<Candidate> candidates, long now, ZoneId zone, int limit) {
         LocalDate today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate();
         var eligible = new ArrayList<Row>();
         for (var candidate : candidates) {
@@ -42,7 +51,7 @@ public final class WidgetAgenda {
         }
         eligible.sort(ORDER);
 
-        var rows = new ArrayList<Row>(ITEM_LIMIT);
+        var rows = new ArrayList<Row>(Math.min(eligible.size(), limit));
         var ids = new HashSet<Long>();
         var originals = new HashSet<String>();
         for (var row : eligible) {
@@ -50,7 +59,7 @@ public final class WidgetAgenda {
             ids.add(row.ref.id());
             originals.add(row.ref.evidenceKey());
             rows.add(row);
-            if (rows.size() == ITEM_LIMIT) break;
+            if (rows.size() == limit) break;
         }
         return Collections.unmodifiableList(rows);
     }

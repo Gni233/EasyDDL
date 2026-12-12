@@ -26,6 +26,8 @@ import static app.easyddl.core.VisualMetrics.*;
 
 final class CourseMediaPane {
     private final Path directory;
+    private int downloads;
+    boolean busy() { return downloads != 0; }
     private final Consumer<String> status;
     private final java.util.concurrent.ExecutorService imageReads = Executors.newFixedThreadPool(3,
             Thread.ofVirtual().name("easyddl-course-images-", 0).factory());
@@ -61,6 +63,7 @@ final class CourseMediaPane {
             return;
         }
         from.setEnabled(false);
+        downloads++;
         status.accept("正在下载 " + file.name());
         Thread.ofVirtual().start(() -> {
             Path temp = null;
@@ -79,6 +82,7 @@ final class CourseMediaPane {
                 clean(temp);
                 boolean complete = saved;
                 SwingUtilities.invokeLater(() -> {
+                    downloads--;
                     from.setEnabled(true);
                     status.accept(complete ? "已下载 " + destination.getFileName() : "附件下载失败，可以重试。");
                 });

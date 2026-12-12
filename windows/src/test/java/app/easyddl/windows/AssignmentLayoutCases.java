@@ -3,6 +3,9 @@ package app.easyddl.windows;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Point;
+import java.nio.file.Files;
+import java.time.ZoneId;
+import java.util.List;
 import java.util.stream.IntStream;
 import javax.swing.JButton;
 import javax.swing.JScrollPane;
@@ -41,7 +44,34 @@ public final class AssignmentLayoutCases {
             check(reading.getWidth() == workspace.getWidth() && draft.getParent() == null,
                     "read-only items use the entire detail width");
         });
-        System.out.println("PASS assignment split: independent reading scroll, persistent draft and visible actions");
+        checkLocalAnswersBeforeExit();
+        System.out.println("PASS assignment split, visible actions and unsent answers before exit");
+    }
+
+    private static void checkLocalAnswersBeforeExit() throws Exception {
+        var directory = Files.createTempDirectory("easyddl-draft-exit");
+        try {
+            SwingUtilities.invokeAndWait(() -> {
+                var pane = new InlineAssignmentPane(new JScrollPane(), directory, ZoneId.of("Asia/Shanghai"), ignored -> {});
+                try {
+                    String link = "https://mooc.mooc.ucas.edu.cn/work/task?courseId=17&clazzId=21&workId=8";
+                    pane.followSelection(link);
+                    var local = pane.localDraft(link, ignored -> { throw new AssertionError("unexpected send"); }, () -> {});
+                    check(!pane.hasUnconfirmedAnswer() && pane.canStandby(), "empty editor must not prevent exit or standby");
+                    local.restore(new AssignmentDraftForm.Draft("draft", List.of()));
+                    check(pane.hasUnconfirmedAnswer() && !pane.canStandby(), "text is unsent even without an open platform");
+                    local.restore(new AssignmentDraftForm.Draft("", List.of("exercise.pdf")));
+                    pane.followSelection(null);
+                    check(pane.hasUnconfirmedAnswer() && !pane.canStandby(), "an attachment on another item also needs confirmation");
+                    local.restore(new AssignmentDraftForm.Draft("", List.of()));
+                    check(!pane.hasUnconfirmedAnswer() && pane.canStandby(), "empty retired draft must not prompt");
+                } finally {
+                    pane.close();
+                }
+            });
+        } finally {
+            Files.deleteIfExists(directory);
+        }
     }
 
     private static void layout(Container container) {

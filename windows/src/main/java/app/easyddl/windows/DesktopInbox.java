@@ -294,9 +294,15 @@ final class DesktopInbox {
                 .thenComparing(Item::updated, Comparator.reverseOrder())).toList();
     }
 
-    List<app.easyddl.core.IntakeExamples.Original> intakeOriginals(long since, Set<String> apps) {
+    private java.util.stream.Stream<Evidence> recentIntakeEvidence(long since) {
         return items.stream().filter(item -> !item.sample && visible(item)).flatMap(item -> item.evidence.stream())
-                .filter(record -> !record.approximate && record.channel != Channel.IMPORT && record.time >= since)
+                .filter(record -> !record.approximate && record.channel != Channel.IMPORT && record.time >= since);
+    }
+
+    boolean hasIntakeOriginals(long since) { return recentIntakeEvidence(since).findAny().isPresent(); }
+
+    List<app.easyddl.core.IntakeExamples.Original> intakeOriginals(long since, Set<String> apps) {
+        return recentIntakeEvidence(since)
                 .sorted(Comparator.comparingLong(Evidence::time).reversed()).limit(app.easyddl.core.IntakeExamples.LIMIT)
                 .map(record -> new app.easyddl.core.IntakeExamples.Original(record.channel.source, record.origin, record.body,
                         record.time, agendaReceipts(record, apps).keySet())).toList();
@@ -2583,6 +2589,14 @@ final class DesktopInbox {
     record DueReminder(Item item, long deadline, long at, boolean repeated) {}
 
     List<DueReminder> dueReminders(long now) throws IOException {
+        return pendingReminders(now).stream().filter(due -> due.at() <= now).toList();
+    }
+
+    long nextReminder(long now) throws IOException {
+        return pendingReminders(now).stream().mapToLong(DueReminder::at).min().orElse(Long.MAX_VALUE);
+    }
+
+    List<DueReminder> pendingReminders(long now) throws IOException {
         boolean scoped = itemRules.hasReminderRules();
         var roster = itemRules.rules().isEmpty() ? null : CourseRoster.read(directory(), now);
         var progress = ReminderProgress.read(directory(), now);
@@ -2595,7 +2609,7 @@ final class DesktopInbox {
             if (deadline == null || deadline <= now || Objects.equals(item.remindedFor, deadline)) continue;
             var leads = reminderLeads(item, roster, deadline);
             Long at = ReminderSchedule.pending(deadline, leads, progress.through(item.id, deadline), now);
-            if (at == null || now < at) continue;
+            if (at == null) continue;
             due.add(new DueReminder(item, deadline, at, leads.size() > 1));
         }
         return due;

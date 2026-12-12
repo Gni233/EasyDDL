@@ -13,7 +13,7 @@ import java.util.List;
 public final class DeadlineWidgetRows extends RemoteViewsService {
     @Override public RemoteViewsFactory onGetViewFactory(Intent intent) {
         return new RemoteViewsFactory() {
-            private List<WidgetAgenda.Row> rows = List.of();
+            private volatile List<WidgetAgenda.Row> rows = List.of();
 
             @Override public void onCreate() {}
 
@@ -24,12 +24,21 @@ public final class DeadlineWidgetRows extends RemoteViewsService {
             @Override public void onDestroy() { rows = List.of(); }
             @Override public int getCount() { return rows.size(); }
             @Override public int getViewTypeCount() { return 1; }
-            @Override public long getItemId(int position) { return rows.get(position).ref().id(); }
+            @Override public long getItemId(int position) {
+                var row = rowAt(position);
+                return row == null ? android.widget.AdapterView.INVALID_ROW_ID : row.ref().id();
+            }
+            private WidgetAgenda.Row rowAt(int position) {
+                // The launcher can still ask for an old position while a submission removes a row.
+                var current = rows;
+                return position >= 0 && position < current.size() ? current.get(position) : null;
+            }
             @Override public boolean hasStableIds() { return true; }
             @Override public RemoteViews getLoadingView() { return null; }
 
             @Override public RemoteViews getViewAt(int position) {
-                var row = rows.get(position);
+                var row = rowAt(position);
+                if (row == null) return null;
                 var view = new RemoteViews(getPackageName(), R.layout.deadline_widget_row);
                 DeadlineWidget.bindRow(getApplicationContext(), view, row, position == 0);
                 view.setOnClickFillInIntent(R.id.deadline_widget_single, new Intent().setData(DeadlineWidget.itemUri(row.ref())));

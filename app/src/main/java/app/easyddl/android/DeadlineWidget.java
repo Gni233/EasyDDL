@@ -149,7 +149,7 @@ public class DeadlineWidget extends AppWidgetProvider {
                         item.submitted(), uncertain, item.demo()));
             }
         }
-        return WidgetAgenda.nextThree(candidates, now, zone);
+        return WidgetAgenda.upcoming(candidates, now, zone);
     }
 
     private static RemoteViews render(Context context, Style style, List<WidgetAgenda.Row> rows, long now, ZoneId zone) {
@@ -208,10 +208,14 @@ public class DeadlineWidget extends AppWidgetProvider {
         int time = row.urgent() ? R.color.deadline_widget_urgent
                 : leading ? R.color.deadline_widget_future : R.color.deadline_widget_muted;
         view.setTextColor(R.id.deadline_widget_item_time, context.getColor(time));
-        if (leading && view.getLayoutId() == R.layout.deadline_widget_row) {
-            view.setTextViewTextSize(R.id.deadline_widget_item_title, TypedValue.COMPLEX_UNIT_SP, 15);
-            view.setTextViewTextSize(R.id.deadline_widget_item_time, TypedValue.COMPLEX_UNIT_SP, 13);
-        }
+        // Recycled list rows need both the leading and ordinary sizes reapplied.
+        // Cap at the height that still leaves a full baseline in a 24dp widget row.
+        boolean large = leading && view.getLayoutId() == R.layout.deadline_widget_row;
+        var metrics = context.getResources().getDisplayMetrics();
+        view.setTextViewTextSize(R.id.deadline_widget_item_title, TypedValue.COMPLEX_UNIT_PX,
+                Math.min(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, large ? 15 : 14, metrics), 17 * metrics.density));
+        view.setTextViewTextSize(R.id.deadline_widget_item_time, TypedValue.COMPLEX_UNIT_PX,
+                Math.min(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, large ? 13 : 12, metrics), 14 * metrics.density));
         view.setContentDescription(R.id.deadline_widget_single,
                 context.getString(R.string.deadline_widget_row_description, row.title(), row.deadlineLabel()));
     }

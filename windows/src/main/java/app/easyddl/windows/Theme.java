@@ -63,7 +63,9 @@ import javax.swing.plaf.basic.BasicScrollBarUI;
 import static app.easyddl.core.VisualMetrics.*;
 
 final class Theme {
-    private static final BufferedImage BRAND_ICON = loadIcon();
+    private static final class OriginalIcon {
+        static final BufferedImage IMAGE = loadIcon();
+    }
     private static final ConcurrentHashMap<Integer, BufferedImage> ICON_RASTERS = new ConcurrentHashMap<>();
     static final List<Integer> WINDOWS_ICON_SIZES =
             List.of(16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 88, 96, 112, 128, 160, 192, 256);
@@ -367,6 +369,8 @@ final class Theme {
         void refresh(DeadlinePresentation.Card card, Timeline.DeadlineStatus status, boolean historical) {
             heading.color(status, historical);
             time.setText(card.time());
+            // Leave the last glyph room for fractional display scales in a BoxLayout.
+            time.setMaximumSize(new Dimension(Integer.MAX_VALUE, time.getPreferredSize().height));
             remaining.setText(card.remaining());
             warning.setVisible(!card.remaining().isEmpty());
             repaint();
@@ -962,7 +966,15 @@ final class Theme {
     }
 
     private static BufferedImage resizeIcon(int size) {
-        Image scaled = BRAND_ICON.getScaledInstance(size, size, Image.SCALE_AREA_AVERAGING);
+        // jpackage already needs every frame of the ICO. Reuse those exact PNGs
+        // instead of downsampling the source twenty times on every window startup.
+        try (var stream = Theme.class.getResourceAsStream("icons/" + size + ".png")) {
+            if (stream != null) {
+                var baked = ImageIO.read(stream);
+                if (baked != null && baked.getWidth() == size && baked.getHeight() == size) return baked;
+            }
+        } catch (IOException ignored) { /* development builds can also use the source */ }
+        Image scaled = OriginalIcon.IMAGE.getScaledInstance(size, size, Image.SCALE_AREA_AVERAGING);
         var image = new BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB);
         var graphics = image.createGraphics();
         graphics.drawImage(new ImageIcon(scaled).getImage(), 0, 0, null);

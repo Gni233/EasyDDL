@@ -17,6 +17,11 @@ public final class IntakeConversation {
 
     public String latestMessage() { return isEmpty() ? "" : turns.get(turns.size() - 1).message(); }
 
+    /** The message belongs in the draft again when a pending preview is withdrawn. */
+    public void withdrawPreview(String placeholder) {
+        if (!isEmpty() && turns.get(turns.size() - 1).reply().equals(placeholder)) turns.remove(turns.size() - 1);
+    }
+
     public void send(String message) {
         if (message == null || message.isBlank()) return;
         if (turns.size() == MAX_TURNS) turns.remove(0);

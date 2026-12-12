@@ -6,6 +6,7 @@ import app.easyddl.core.AgentMarkdown;
 import app.easyddl.core.AgendaSelection;
 import app.easyddl.core.DeadlineEdit;
 import app.easyddl.core.IntakeConversation;
+import app.easyddl.core.IntakeOverview;
 import app.easyddl.core.IntakeFeedback;
 import app.easyddl.core.InstructionPlan;
 import java.awt.BorderLayout;
@@ -97,6 +98,7 @@ final class IntakePage extends JPanel {
     private final JPanel review = column(PAPER);
     private final JPanel examples = new JPanel(new BorderLayout());
     private final Column composer = new Column();
+    private final JPanel dock = new JPanel(new GridBagLayout());
     private final Column history = new Column();
     private final Desk desk = new Desk();
     private final JScrollPane scroll = new JScrollPane(desk);
@@ -202,7 +204,6 @@ final class IntakePage extends JPanel {
             refreshExamples();
         });
         Theme.add(composer, card, 0);
-        var dock = new JPanel(new GridBagLayout());
         dock.setBackground(PAPER);
         dock.setBorder(BorderFactory.createEmptyBorder(SPACING_SMALL, 0, WorkbenchPages.SCROLL_CLEARANCE + 7, 0));
         dock.add(composer, track());
@@ -245,6 +246,11 @@ final class IntakePage extends JPanel {
         controls();
         redraw();
         followEnd();
+    }
+
+    boolean canStandby() {
+        return !busy && active == null && drafts.isEmpty() && conversation.isEmpty() && deferred == null
+                && (context == null || text().isBlank() || text().equals(InstructionPlan.INTAKE_EXAMPLE));
     }
 
     private void remember() {
@@ -328,6 +334,20 @@ final class IntakePage extends JPanel {
         if (message == null || message.isBlank()) return;
         if (active == null) notice = message;
         else conversation.reply(message);
+        setResponse(content, actions);
+    }
+
+    /** Keep the saved rule and its next steps in the same turn, also on return from a login. */
+    void connections(String message, Component form) {
+        if (conversation.isEmpty()) notice = message;
+        else {
+            notice = "";
+            conversation.reply(message);
+        }
+        setResponse(form, List.of());
+    }
+
+    private void setResponse(Component content, List<Shortcut> actions) {
         responseActions.removeAll();
         responseContent.removeAll();
         if (content != null) Theme.add(responseContent, content, 6);
@@ -443,30 +463,69 @@ final class IntakePage extends JPanel {
         return expected != null && expected == active && expected.revision() == revision && Objects.equals(expected.context(), context);
     }
 
-    void review(Submission expected, String heading, Component evidence, Component recent, Runnable apply) {
+    void review(Submission expected, String heading, IntakeOverview overview, Component evidence, Component recent, Runnable apply) {
         if (!current(expected)) return;
         clearReview();
         responseActions.removeAll();
         responseContent.removeAll();
         conversation.reply(PREVIEW_REPLY);
         var card = new Card(SURFACE, CARD_RADIUS, false);
-        var caption = label("规则预览", BODY_SIZE, INK, true);
+        var caption = label("规则预览 · 待确认", BODY_SIZE, INK, true);
         caption.setToolTipText(heading);
         card.add(caption, BorderLayout.NORTH);
-        card.add(evidence, BorderLayout.CENTER);
+        card.add(overview == null ? evidence : overview(overview, evidence), BorderLayout.CENTER);
         var actions = row(SURFACE, FlowLayout.RIGHT);
         actions.add(button("继续调整", false, event -> {
+            conversation.withdrawPreview(PREVIEW_REPLY);
             clearReview();
             fill(expected.text());
+            redraw();
         }));
         actions.add(button("应用规则", true, event -> { if (current(expected)) apply.run(); }));
         card.add(actions, BorderLayout.SOUTH);
         Theme.add(review, card, 8);
         review.setVisible(true);
-        if (recent != null) examples.add(recent, BorderLayout.CENTER);
+        composer.setVisible(false);
+        dock.revalidate();
+        if (recent != null) {
+            var samples = new Card(SURFACE, CARD_RADIUS, false);
+            samples.add(recent, BorderLayout.CENTER);
+            examples.add(samples, BorderLayout.CENTER);
+        }
         examples.setVisible(recent != null);
         redraw();
         SwingUtilities.invokeLater(() -> review.scrollRectToVisible(new Rectangle(0, 0, review.getWidth(), Math.min(320, review.getHeight()))));
+    }
+
+    private static JPanel overview(IntakeOverview overview, Component details) {
+        var block = column(SURFACE);
+        for (var field : overview.fields()) {
+            var line = new JPanel(new BorderLayout(SPACING_LARGE, 0));
+            line.setBackground(SURFACE);
+            line.add(label(field.name(), BODY_SIZE, MUTED, false), BorderLayout.WEST);
+            var value = note(BODY_SIZE, INK);
+            value.setText(field.value());
+            line.add(value, BorderLayout.CENTER);
+            Theme.add(block, line, SPACING_SMALL);
+        }
+        if (!overview.note().isBlank()) {
+            var hint = note(CAPTION_SIZE, MUTED);
+            hint.setText(overview.note());
+            Theme.add(block, hint, 3);
+        }
+        details.setVisible(false);
+        var disclosure = quietButton("查看规则明细", null);
+        disclosure.setFont(font(CAPTION_SIZE, false));
+        disclosure.addActionListener(event -> {
+            boolean show = !details.isVisible();
+            details.setVisible(show);
+            disclosure.setText(show ? "收起规则明细" : "查看规则明细");
+            block.revalidate();
+            block.repaint();
+        });
+        Theme.add(block, disclosure, 0);
+        Theme.add(block, details, 0);
+        return block;
     }
 
     void applied(Submission expected, String message) {
@@ -515,6 +574,7 @@ final class IntakePage extends JPanel {
 
     private void edited() {
         if (changing) return;
+        if (review.isVisible()) conversation.withdrawPreview(PREVIEW_REPLY);
         revision++;
         active = null;
         deferred = null;
@@ -561,6 +621,8 @@ final class IntakePage extends JPanel {
     private void clearReview() {
         review.removeAll();
         review.setVisible(false);
+        composer.setVisible(true);
+        dock.revalidate();
         examples.removeAll();
         examples.setVisible(false);
         desk.revalidate();

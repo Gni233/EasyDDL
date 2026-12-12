@@ -45,6 +45,9 @@ public final class WidgetAgendaCases {
                 flagged(112, GeneralItems.Status.SOURCE_MISSING, false, false, false, false),
                 flagged(113, GeneralItems.Status.DEADLINE_PENDING, false, false, false, false));
         var rows = WidgetAgenda.nextThree(candidates, NOW, SHANGHAI);
+        var scrollable = WidgetAgenda.upcoming(candidates, NOW, SHANGHAI);
+        require(ids(scrollable).equals(List.of(1L, 2L, 3L, 10L)) && scrollable.subList(0, 3).equals(rows),
+                "resizable list fills space beyond three slots and shares filtering and order");
         require(ids(rows).equals(List.of(1L, 2L, 3L)), "include only the next three valid upcoming rows across supported kinds");
         require(rows.get(0).deadlineLabel().equals("今天 12:00") && rows.get(1).deadlineLabel().equals("今天 16:00")
                 && rows.get(2).deadlineLabel().equals("今天") && rows.get(2).urgent(),

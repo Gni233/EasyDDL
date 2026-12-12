@@ -101,6 +101,33 @@ final class DesktopDeadlineCard {
     boolean enabled() { return settings.enabled(); }
     boolean pin() { return settings.pin(); }
 
+    boolean canStandby() {
+        return !enabled() || window != null && window.isShowing() && !window.isActive() && !dragging
+                && !pin() && !attached && !close.isVisible() && problem.isEmpty()
+                && System.getProperty("javax.accessibility.assistive_technologies", "").isBlank();
+    }
+
+    String standbyFrame(List<WidgetAgenda.Row> expected) {
+        if (!enabled()) return "";
+        if (!canStandby() || !expected.equals(shown) || !window.isValid()) return null;
+        return ResidentCard.paint(AssignmentHost.window(nativeAnchor), window, rows, close, shown.size());
+    }
+
+    void resumePosition(Point physical, int count) {
+        if (physical == null || !enabled() || pin()) return;
+        var screens = activeScreens();
+        for (var device : GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+            var config = device.getDefaultConfiguration();
+            var bounds = config.getBounds();
+            var logical = ResidentCard.logical(physical.x, physical.y, bounds, config.getDefaultTransform().getScaleX());
+            var card = new Rectangle(logical.x, logical.y, WIDTH, count == 0 ? 108 : 48 + 40 * count);
+            if (!bounds.contains(card.getCenterX(), card.getCenterY())) continue;
+            if (save(new Settings(true, false, DesktopCardPlacement.capture(card, screens), settings.recommended(), settings.dismissed()))
+                    && window != null && window.isShowing() && !dragging) place(screens);
+            return;
+        }
+    }
+
     String message() {
         if (!problem.isEmpty()) return problem;
         if (!enabled() || !pin()) return "";
