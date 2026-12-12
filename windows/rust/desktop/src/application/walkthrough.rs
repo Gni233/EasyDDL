@@ -337,9 +337,16 @@ fn onboarding_examples_search_conversation_sources_and_settings() {
         a.until("intake", |a| a.nav.page == Page::Intake);
         a.quiet();
         a.capture("04-intake");
+        let composer = a.edits.hwnd(COMPOSER) as HWND;
+        assert!(!composer.is_null());
         a.click(Act::Compose(Compose::More));
         a.capture("04-menu");
+        assert_eq!(a.edits.hwnd(COMPOSER) as HWND, composer);
+        assert_eq!(unsafe { IsWindowVisible(composer) }, 0);
+        assert!(!a.layout.tab.contains(&Focus::Field(COMPOSER)));
         a.click(Act::Compose(Compose::Fill));
+        assert_eq!(a.edits.hwnd(COMPOSER) as HWND, composer);
+        assert_ne!(unsafe { IsWindowVisible(composer) }, 0);
         assert_eq!(a.intake.text, easyddl_conversation::INTAKE_EXAMPLE);
         a.type_in(COMPOSER, "这周还有哪些作业？");
         assert_eq!(a.intake.text, "这周还有哪些作业？");
@@ -593,6 +600,8 @@ fn submission_confirmation_back_navigation_and_local_recovery() {
             a.agenda.work.as_ref().is_some_and(|w| w.dirty)
         });
         a.capture("22-answer");
+        let answer = a.edits.hwnd(answer_field(1)) as HWND;
+        assert!(!answer.is_null());
         a.click(Act::Work(1, WorkAct::Submit));
         a.until("submission review", |a| {
             a.dialog
@@ -600,7 +609,11 @@ fn submission_confirmation_back_navigation_and_local_recovery() {
                 .is_some_and(|d| matches!(d.intent, Intent::Submit(1, _)))
         });
         a.capture("23-submit-review");
+        assert_eq!(a.edits.hwnd(answer_field(1)) as HWND, answer);
+        assert_eq!(unsafe { IsWindowVisible(answer) }, 0);
         a.click(Act::Dismiss);
+        assert_eq!(a.edits.hwnd(answer_field(1)) as HWND, answer);
+        assert_ne!(unsafe { IsWindowVisible(answer) }, 0);
         a.click(Act::Pick(2));
         a.until("confirm leave", |a| a.dialog.is_some());
         a.capture("24-leave");
@@ -717,6 +730,25 @@ fn fractional_scale_native_edit_and_navigation_do_not_overlap() {
             let attach = a.target(Act::Work(1, WorkAct::Attach)).unwrap().rect;
             let dock = a.target(Act::Page(Page::Health)).unwrap().rect;
             assert!(attach.x > dock.right() || attach.bottom() < dock.y);
+            a.input.scroll(READER).bottom();
+            a.dirty = true;
+            a.until("source link at the end of the reading pane", |a| {
+                a.target(Act::ToggleEvidence(1))
+                    .is_some_and(|t| t.rect.h >= 30.)
+            });
+            let first = a.target(Act::Page(Page::Agenda)).unwrap().rect;
+            let link = a.target(Act::ToggleEvidence(1)).unwrap().rect;
+            // Both ends of the dock expand beyond the outermost icon hit rects.
+            assert!(
+                link.w >= 56. && link.h >= 20.,
+                "unreadable source link at {percent}%: {link:?}"
+            );
+            assert!(
+                link.bottom() < dock.y
+                    || link.x >= dock.right() + 20.
+                    || link.right() <= first.x - 20.,
+                "source link under the dock at {percent}%: {link:?}"
+            );
             a.capture(&format!("26-scale-{percent}"));
         }
         SCALE.set(None);

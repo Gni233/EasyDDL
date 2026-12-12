@@ -49,6 +49,7 @@ impl App {
             now,
             self.motion,
         );
+        s.native = Some((&self.edits, frame.scale));
         let dx = self.nav.shift(&mut s);
         let bounds = root.shift(dx, 0.);
         // Keep text at the same physical pixel offsets even while the shell

@@ -15,6 +15,8 @@ use windows_sys::Win32::UI::{
     Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*,
 };
 
+mod cover;
+pub use cover::FieldImage;
 mod display;
 mod input;
 mod native;

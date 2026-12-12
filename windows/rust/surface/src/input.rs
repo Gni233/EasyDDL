@@ -73,7 +73,12 @@ impl<A> Layout<A> {
         self.targets.clear();
         self.areas.clear();
         self.elements.clear();
-        self.edits.clear();
+        // Retain native EDIT handles (selection, undo and scroll state) while
+        // a modal owns pointer, keyboard and accessibility navigation.
+        for edit in &mut self.edits {
+            edit.clip = (0., 0., 0., 0.);
+            edit.disabled = true;
+        }
         self.tab.clear();
         self.child = None;
     }

@@ -243,18 +243,18 @@ impl Agenda {
             }
             y += 48.;
         }
-        y = self.evidence(s, rect(x, y, col, 1.), item);
-        // Reserve exactly the overlap when the last line would otherwise sit
-        // under the floating navigation. An unobstructed source link is the end.
+        let (end, clear) = self.evidence(s, rect(x, y, col, 1.), item);
+        // Allow the last line of an expanded message to scroll past the dock.
         let obscured = reader.bottom() > dock.y
-            && (self.original || x + col - source_width < dock.right() + 8.)
+            && (self.original || !clear)
+            && x < dock.right()
             && x + col > dock.x;
         let inset = if obscured {
             reader.bottom() - dock.y + 5.
         } else {
             9.
         };
-        s.end_pane(y - top + inset);
+        s.end_pane(end - top + inset);
     }
     fn deadline(&self, s: &mut Ui<'_>, b: Rect, row: &Row, item: &Item) -> f32 {
         let p = s.p;
@@ -333,15 +333,39 @@ impl Agenda {
         }
         h
     }
-    fn evidence(&self, s: &mut Ui<'_>, b: Rect, item: &Item) -> f32 {
+    fn evidence(&self, s: &mut Ui<'_>, b: Rect, item: &Item) -> (f32, bool) {
         if item.evidence.is_empty() {
-            return b.y;
+            return (b.y, false);
         }
         s.divider(b);
         let p = s.p;
         let verb = if self.original { "收起" } else { "展开" };
         let label = format!("{verb}来源原文 · {} 条", item.evidence.len());
-        let button = rect(b.x, b.y + 5., b.w, 36.);
+        // Choose from the available spans beside the fully expanded dock. Keep
+        // the caption stable as the page scrolls and the full accessible name.
+        let dock = crate::dock::resting(s);
+        let right = (b.right() - dock.right() - 8.).clamp(0., b.w);
+        let left = (dock.x - b.x - 8.).clamp(0., b.w);
+        let count = item.evidence.len();
+        let compact = format!("来源原文 · {count}");
+        let short = format!("原文 · {count}");
+        let widths =
+            [&label, &compact, &short].map(|text| (text, s.text_width(text, 13., 450) + 27.));
+        let (caption, w, x, clear) = widths
+            .iter()
+            .find(|(_, w)| *w <= right)
+            .map(|&(text, w)| (text, w, b.right() - w, true))
+            .or_else(|| {
+                widths
+                    .iter()
+                    .find(|(_, w)| *w <= left)
+                    .map(|&(text, w)| (text, w, b.x, true))
+            })
+            .unwrap_or_else(|| {
+                let w = widths[0].1.min(b.w);
+                (&label, w, b.right() - w, false)
+            });
+        let button = rect(x, b.y + 5., w, 36.);
         let v = s.control(
             button,
             Act::ToggleEvidence(item.id),
@@ -351,8 +375,8 @@ impl Agenda {
         );
         let c = if v.hover { p.ink } else { p.muted };
         s.c.text(
-            rect(b.x, button.y, b.w - 23., 36.),
-            &label,
+            rect(button.x, button.y, button.w - 23., 36.),
+            caption,
             s.sz(13.),
             450,
             c,
@@ -363,7 +387,11 @@ impl Agenda {
         } else {
             Icon::Chevron
         };
-        icon.draw(s.c, rect(b.right() - 17., button.cy() - 8., 16., 16.), c);
+        icon.draw(
+            s.c,
+            rect(button.right() - 17., button.cy() - 8., 16., 16.),
+            c,
+        );
         s.focus_ring(button, v, 8.);
         let mut y = button.bottom();
         if self.original {
@@ -415,7 +443,7 @@ impl Agenda {
                 }
             }
         }
-        y
+        (y, clear)
     }
 }
 fn embedded(s: &mut Ui<'_>, b: Rect, id: i64, title: &str) {

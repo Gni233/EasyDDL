@@ -87,6 +87,7 @@ impl Position {
 
 pub(super) struct Control {
     pub(super) field: Rc<Field>,
+    pub(super) image: RefCell<Option<Rc<FieldImage>>>,
     last_position: Option<Position>,
     last_options: Option<(bool, bool, usize)>,
     hint: String,
@@ -171,6 +172,7 @@ impl Control {
         Ok(Self {
             field,
             last_position: None,
+            image: RefCell::new(None),
             last_options: None,
             hint: String::new(),
             label: String::new(),
@@ -180,6 +182,9 @@ impl Control {
 
     pub(super) fn update(&mut self, scale: f32, edit: &Edit) -> Result<(), String> {
         let hwnd = self.field.hwnd.get();
+        if edit.clip.2 > 0. || self.field.committed.borrow().as_str() != edit.text {
+            self.image.get_mut().take();
+        }
         if self.hint != edit.hint || self.label != edit.label {
             self.hint.clone_from(&edit.hint);
             self.label.clone_from(&edit.label);

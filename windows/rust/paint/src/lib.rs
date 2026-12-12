@@ -451,6 +451,16 @@ impl Canvas {
     /// A key identifies immutable BGRA content. Pass a new key if pixels change.
     /// The source is top-down with exactly four premultiplied bytes per pixel.
     pub fn image(&self, key: u64, b: Rect, width: u32, height: u32, bgra: &[u8]) {
+        self.draw_pixels(Some(key), b, width, height, bgra);
+    }
+
+    /// One frame only. Native draft and form controls must not live in the
+    /// long-lived attachment cache after their overlay has closed.
+    pub fn transient_image(&self, b: Rect, width: u32, height: u32, bgra: &[u8]) {
+        self.draw_pixels(None, b, width, height, bgra);
+    }
+
+    fn draw_pixels(&self, key: Option<u64>, b: Rect, width: u32, height: u32, bgra: &[u8]) {
         let b = b.snapped(self.scale);
         if !self.drawing || !b.valid() || width == 0 || height == 0 {
             return;
@@ -465,8 +475,8 @@ impl Canvas {
             return;
         }
         let mut images = self.images.borrow_mut();
-        let id = (key, width, height);
-        let bitmap = if let Some(bitmap) = images.get(&id) {
+        let id = key.map(|k| (k, width, height));
+        let bitmap = if let Some(bitmap) = id.and_then(|id| images.get(&id)) {
             bitmap
         } else {
             // Direct2D copies this validated slice synchronously during creation.
@@ -484,7 +494,9 @@ impl Canvas {
             }) else {
                 return;
             };
-            images.insert(id, bitmap.clone(), len);
+            if let Some(id) = id {
+                images.insert(id, bitmap.clone(), len);
+            }
             bitmap
         };
         self.effects.record((7u8, b.bits(), id));

@@ -1,6 +1,17 @@
 use super::*;
 use std::{collections::HashSet, hash::Hash};
 
+fn covered_text(edit: &Edit) -> &str {
+    if edit.text.is_empty() {
+        &edit.hint
+    } else if edit.kind == Kind::Password {
+        "••••••"
+    } else {
+        // Bound DirectWrite layout even for a long assignment draft.
+        &edit.text[..edit.text.floor_char_boundary(16_384)]
+    }
+}
+
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Primary,
@@ -31,6 +42,7 @@ pub struct Scene<'a, A> {
     pub map: Layout<A>,
     pub motion: bool,
     pub layer: u32,
+    pub native: Option<(&'a easyddl_edits::Edits, f32)>,
     clips: Vec<Rect>,
     areas: Vec<(u32, Rect)>,
     ids: HashSet<u32>,
@@ -56,6 +68,7 @@ impl<'a, A: Hash> Scene<'a, A> {
             map: Layout::default(),
             motion: motion && theme.style.motion,
             layer: 0,
+            native: None,
             clips: Vec::new(),
             areas: Vec::new(),
             ids: HashSet::new(),
@@ -139,6 +152,61 @@ impl<'a, A: Hash> Scene<'a, A> {
         self.areas.last().map(|t| t.0).unwrap_or(0)
     }
     pub fn as_modal(&mut self, layer: u32) {
+        // The child HWNDs must not float above a dialog. Render their inert
+        // contents on the covered surface before the modal adds its scrim.
+        for edit in &self.map.edits {
+            let (x, y, w, h) = edit.clip;
+            if w <= 0. || h <= 0. {
+                continue;
+            }
+            if let Some((fields, scale)) = self.native {
+                if let Some(image) = fields.cover(edit) {
+                    let target = rect(
+                        image.x as f32 / scale,
+                        image.y as f32 / scale,
+                        image.width as f32 / scale,
+                        image.height as f32 / scale,
+                    );
+                    let (left, top, width, height) = edit.rect;
+                    // Fall back to text when a resize or DPI change breaks the
+                    // physical match with the frozen HWND.
+                    if (target.x - left).abs() < 1.
+                        && (target.cy() - top - height * 0.5).abs() < 1.5
+                        && (width - target.w).abs() < 2.
+                    {
+                        self.c.clip(rect(x, y, w, h));
+                        self.c
+                            .transient_image(target, image.width, image.height, &image.pixels);
+                        self.c.unclip();
+                        continue;
+                    }
+                }
+            }
+            let text = covered_text(edit);
+            let color = if edit.text.is_empty() {
+                edit.muted
+            } else {
+                edit.color
+            };
+            let (left, top, width, height) = edit.rect;
+            let b = rect(left, top, width, height);
+            self.c.clip(rect(x, y, w, h));
+            if matches!(edit.kind, Kind::Line | Kind::Password) {
+                self.c
+                    .text(b, text, edit.size, edit.weight, color, Align::Left);
+            } else {
+                self.c.paragraph(
+                    b,
+                    text,
+                    edit.size,
+                    edit.weight,
+                    edit.size * 1.35,
+                    color,
+                    Align::Left,
+                );
+            }
+            self.c.unclip();
+        }
         self.map.clear_layer();
         self.layer = layer;
         self.ids.clear();
@@ -426,5 +494,29 @@ impl<'a, A: Hash> Scene<'a, A> {
             if active { p.on_accent } else { p.surface },
         );
         self.focus_ring(b, v, 8.);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covered_edit_keeps_safe_text_and_never_lays_out_the_secret() {
+        let mut edit = Edit {
+            kind: Kind::Password,
+            hint: "请输入密钥".into(),
+            ..Edit::default()
+        };
+        assert_eq!(covered_text(&edit), "请输入密钥");
+        for value in ["a", "very-long-secret-value"] {
+            edit.text = value.into();
+            assert_eq!(covered_text(&edit), "••••••");
+        }
+        edit.kind = Kind::Answer;
+        edit.text = "中文作答🌱".repeat(5_000);
+        let preview = covered_text(&edit);
+        assert!(edit.text.starts_with(preview));
+        assert!((16_381..=16_384).contains(&preview.len()));
     }
 }

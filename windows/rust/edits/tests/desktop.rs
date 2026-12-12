@@ -151,6 +151,10 @@ unsafe fn initial_layout(parent: HWND, edits: &mut Edits, spec: &mut [Edit]) {
     assert!(edits.poll().is_none());
     let hwnd = edits.hwnd(1) as HWND;
     assert_eq!(GetParent(hwnd), parent);
+    assert!(edits.cover(&spec[1]).is_none(), "password pixel capture");
+    let mut changed = spec[0].clone();
+    changed.text = "changed".into();
+    assert!(edits.cover(&changed).is_none());
     assert_ne!(IsWindowUnicode(hwnd), 0);
     assert_eq!(GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_BORDER, 0);
     assert_eq!(
@@ -408,6 +412,21 @@ unsafe fn native_resources(edits: &mut Edits, spec: &mut [Edit]) {
         edits
             .sync(if step % 2 == 0 { 1.25 } else { 1. }, spec)
             .unwrap();
+        let frozen = edits.cover(&spec[0]).expect("visible EDIT");
+        assert_eq!(
+            frozen.pixels.len(),
+            frozen.width as usize * frozen.height as usize * 4
+        );
+        assert!(frozen
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255));
+        assert!(std::rc::Rc::ptr_eq(
+            &frozen,
+            &edits.cover(&spec[0]).unwrap()
+        ));
         if step % 5 == 4 {
             sample.push(gdi_objects());
         }
