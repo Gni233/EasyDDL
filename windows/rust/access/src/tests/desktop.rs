@@ -104,6 +104,13 @@ unsafe fn fixture(desktop: usize) {
         null(),
     );
     assert!(!hwnd.is_null());
+    // STARTF_USESHOWWINDOW can suppress WS_VISIBLE in service-hosted tests.
+    if IsWindowVisible(hwnd) == 0 {
+        ShowWindow(hwnd, SW_SHOW);
+    }
+    assert_ne!(IsWindowVisible(hwnd), 0);
+    SetActiveWindow(hwnd);
+    assert_eq!(GetActiveWindow(), hwnd);
     let raw = hwnd as isize;
     assert!(Access::new(0).is_err());
     let mut access = Access::new(raw).unwrap();
@@ -123,6 +130,7 @@ unsafe fn fixture(desktop: usize) {
         null(),
     );
     assert!(!edit.is_null());
+    assert_ne!(IsWindowVisible(edit), 0);
     let mut spec = items();
     let tabs = [
         (5, 0),

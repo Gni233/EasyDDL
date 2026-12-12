@@ -155,6 +155,11 @@ fn fixture(root: &Path) -> App {
     let mut app = App::open(root.to_owned(), instance, true).unwrap();
     app.motion = false;
     app.window.show();
+    // A service launcher can override the first ShowWindow call with SW_HIDE.
+    if !app.window.visible() {
+        app.window.show();
+    }
+    assert!(app.window.visible());
     app.until("startup", |a| {
         a.startup_complete && a.intake.thread.is_some() && a.sources.view.is_some()
     });
@@ -186,9 +191,12 @@ impl App {
             }
             assert!(
                 Instant::now() < limit,
-                "timeout {name}: {:?} {:?}",
+                "timeout {name}: {:?} {:?}, {:?}, selection {:?}, {} targets",
                 self.dialog.as_ref().map(|d| &d.title),
-                self.toast.as_ref().map(|t| &t.text)
+                self.toast.as_ref().map(|t| &t.text),
+                scale(self.window.frame()),
+                self.agenda.selected,
+                self.layout.targets.len()
             );
             std::thread::sleep(Duration::from_millis(4));
         }
@@ -200,14 +208,36 @@ impl App {
             .rev()
             .find(|t| t.action == action && t.enabled && t.rect.h >= 5. && t.rect.w >= 5.)
     }
-    fn click(&mut self, action: Act) {
-        self.until(&format!("click {action:?}"), |a| a.target(action).is_some());
-        let b = self.target(action).unwrap().rect;
+    fn click_point(&self, action: Act) -> Option<isize> {
+        let t = self.target(action)?;
+        let b = t.rect;
         let scale = self.window.frame().scale;
         let pixel = |v: f32| (v * scale).round() as isize;
-        let l = pixel(b.cx()) | (pixel(b.cy()) << 16);
+        // The floating dock can overlap the middle of the full-width evidence row.
+        // Pick a visible part of the same control, using the real hit-test order.
+        [0.5, 0.15, 0.85].into_iter().find_map(|fraction| {
+            let x = pixel(b.x + b.w * fraction);
+            let y = pixel(b.cy());
+            let hit = self.layout.at(frame::Point {
+                x: x as f32 / scale,
+                y: y as f32 / scale,
+            })?;
+            (hit.id == t.id).then_some(x | (y << 16))
+        })
+    }
+    fn click(&mut self, action: Act) {
+        self.until(&format!("click {action:?}"), |a| {
+            a.click_point(action).is_some()
+        });
         let hwnd = self.window.hwnd() as HWND;
+        let mut l = self.click_point(action).unwrap();
         for msg in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            if msg == WM_LBUTTONDOWN {
+                // A queued layout refresh may have moved the target after hover.
+                l = self
+                    .click_point(action)
+                    .unwrap_or_else(|| panic!("lost target {action:?}"));
+            }
             unsafe {
                 SendMessageW(hwnd, msg, usize::from(msg == WM_LBUTTONDOWN), l);
             }
@@ -250,9 +280,19 @@ impl App {
                 0,
                 outer.right - outer.left - frame.width as i32 + (w * frame.scale).round() as i32,
                 outer.bottom - outer.top - frame.height as i32 + (h * frame.scale).round() as i32,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+                // Exercise the requested client size even on a 1024x768 service desktop.
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOSENDCHANGING,
             );
         }
+        let actual = self.window.frame();
+        assert_eq!(
+            (actual.width, actual.height),
+            (
+                (w * frame.scale).round() as u32,
+                (h * frame.scale).round() as u32
+            ),
+            "test viewport clamped: {actual:?}"
+        );
         self.dirty = true;
         self.pump();
     }

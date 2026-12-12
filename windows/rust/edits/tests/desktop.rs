@@ -71,7 +71,14 @@ unsafe fn create_private_parent() -> (HWND, bool) {
         null(),
     );
     assert!(!parent.is_null());
+    // CI may supply STARTF_USESHOWWINDOW with SW_HIDE for the process's first show.
     ShowWindow(parent, SW_SHOW);
+    if IsWindowVisible(parent) == 0 {
+        ShowWindow(parent, SW_SHOW);
+    }
+    assert_ne!(IsWindowVisible(parent), 0);
+    SetActiveWindow(parent);
+    assert_eq!(GetActiveWindow(), parent);
     (parent, isolated_clipboard)
 }
 
