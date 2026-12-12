@@ -34,9 +34,15 @@ public final class WindowsLoginLaunchCases {
         check(!add.toString().contains("HKLM"), "enabling never writes HKLM");
         check(add.get(add.indexOf("/d") + 1).equals('"' + executable.toString() + "\" --background"),
                 "the executable path is quoted and starts in background mode");
-        assertProcessArgument(launch.launchCommand());
-        var special = root.resolve("Portable & 100% [测试]").resolve("EasyDdl.exe");
-        assertProcessArgument(new WindowsLoginLaunch(special, false, commands).launchCommand());
+        var special = root.resolve("Portable & 100% [测试 🧪]").resolve("EasyDdl.exe");
+        var specialCommand = new WindowsLoginLaunch(special, false, commands).launchCommand();
+        check(specialCommand.equals('"' + special.toString() + "\" --background"),
+                "non-ASCII characters must survive command construction");
+        if (System.getProperty("os.name", "").startsWith("Windows")) {
+            var probe = buildArgumentProbe(root);
+            assertProcessArgument(probe, launch.launchCommand());
+            assertProcessArgument(probe, specialCommand);
+        }
 
         commands.results.add(new WindowsLoginLaunch.CommandResult(0, registryValue(launch.launchCommand())));
         check(launch.isEnabled(), "the exact current portable command is recognized after restart");
@@ -91,25 +97,37 @@ public final class WindowsLoginLaunchCases {
         System.out.println("PASS Windows login launch: opt-in HKCU, native quoting, failures, MSIX and background policy");
     }
 
-    private static void assertProcessArgument(String expected) throws IOException, InterruptedException {
-        String executable = System.getProperty("os.name", "").startsWith("Windows") ? "java.exe" : "java";
-        var command = List.of(Path.of(System.getProperty("java.home"), "bin", executable).toString(),
-                "-cp", System.getProperty("java.class.path"), ArgumentProbe.class.getName(), expected);
-        var result = WindowsLoginLaunch.execute(command);
+    // java.exe on JDK 21 converts argv through the local ANSI code page. A .NET
+    // child reads the Windows UTF-16 argument vector, independent of the runner's
+    // locale. Return ASCII only, so the console code page cannot affect the test.
+    private static Path buildArgumentProbe(Path root) throws IOException, InterruptedException {
+        var compiler = Path.of(System.getenv("SystemRoot"), "Microsoft.NET", "Framework64",
+                "v4.0.30319", "csc.exe");
+        var source = Files.writeString(root.resolve("ArgumentProbe.cs"), """
+                using System;
+                using System.Text;
+                class ArgumentProbe {
+                    static void Main(string[] args) {
+                        Console.WriteLine(args.Length);
+                        foreach (string arg in args)
+                            Console.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(arg)));
+                    }
+                }
+                """);
+        var probe = root.resolve("ArgumentProbe.exe");
+        var build = WindowsLoginLaunch.execute(List.of(compiler.toString(), "/nologo", "/noconfig",
+                "/out:" + probe, source.toString()));
+        check(build.exitCode() == 0 && Files.isRegularFile(probe), "compile Windows argument probe: " + build.output());
+        return probe;
+    }
+
+    private static void assertProcessArgument(Path probe, String expected) throws IOException, InterruptedException {
+        var result = WindowsLoginLaunch.execute(List.of(probe.toString(), expected));
         var output = result.output().lines().toList();
         check(result.exitCode() == 0 && output.size() >= 2 && output.getFirst().equals("1"),
                 "the quoted registry data reaches a native child as one argument: " + result.output());
         String actual = new String(Base64.getDecoder().decode(output.get(1)), StandardCharsets.UTF_8);
         check(actual.equals(expected), "Windows process serialization preserves quotes, spaces and path characters");
-    }
-
-    public static final class ArgumentProbe {
-        public static void main(String[] args) {
-            System.out.println(args.length);
-            for (String argument : args) {
-                System.out.println(Base64.getEncoder().encodeToString(argument.getBytes(StandardCharsets.UTF_8)));
-            }
-        }
     }
 
     private static String registryValue(String command) {
