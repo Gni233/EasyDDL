@@ -1,4 +1,5 @@
-# Run the shared and Windows Java regression suites without packaging, a native bridge, or signing.
+# Run Android's shared Java core and the frozen Windows 0.5 compatibility
+# reference. The shipping desktop does not need a JDK or compile these files.
 param(
     [string] $Jdk = $env:JAVA_HOME,
     [string] $JsonJar = ''
@@ -27,8 +28,8 @@ $stageName = 'java-tests-' + [guid]::NewGuid().ToString('N')
 $stage = (New-Item -ItemType Directory -Path (Join-Path $stageParent $stageName)).FullName
 try {
     $classes = (New-Item -ItemType Directory -Path (Join-Path $stage 'classes')).FullName
-    $mainRoots = @('core/src/main/java', 'windows/src/main/java') | ForEach-Object { Join-Path $repo $_ }
-    $testRoots = @('core/src/test/java', 'windows/src/test/java') | ForEach-Object { Join-Path $repo $_ }
+    $mainRoots = @('core/src/main/java', 'tools/compat/windows-0.5/src/main/java') | ForEach-Object { Join-Path $repo $_ }
+    $testRoots = @('core/src/test/java', 'tools/compat/windows-0.5/src/test/java') | ForEach-Object { Join-Path $repo $_ }
     $mainSources = @(Get-ChildItem -LiteralPath $mainRoots -Filter '*.java' -File -Recurse)
     $testSources = @(Get-ChildItem -LiteralPath $testRoots -Filter '*.java' -File -Recurse)
     $entries = foreach ($file in $testSources | Sort-Object FullName) {

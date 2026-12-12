@@ -1,0 +1,12 @@
+[package]
+name = "easyddl-work"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-course-links = { path = "../../courses/links" }
+easyddl-domain = { path = "../../domain" }
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"

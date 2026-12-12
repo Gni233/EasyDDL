@@ -1,0 +1,13 @@
+[package]
+name = "easyddl-course-links"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-store = { path = "../../store" }
+percent-encoding = "2"
+regex = "1"
+sha2 = "0.10"
+unicode-normalization = "0.1"
+url = "2"

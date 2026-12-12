@@ -1,0 +1,10 @@
+[package]
+name = "easyddl-axis"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+easyddl-dates = { path = "../dates" }
+easyddl-domain = { path = "../domain" }

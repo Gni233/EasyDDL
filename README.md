@@ -12,7 +12,7 @@ EasyDDL 是一款面向学生的作业截止日期（DDL）工具。平时在 **
 
 ## 应用主要在卡片与通知里运行
 
-- **Windows 桌面卡片**显示最近三项 DDL。点标题看摘要，支持在线作答的作业可点右侧箭头进入作答。在「设置 → 最近DDL」添加卡片，拖动卡片标题调整位置。
+- **Windows 桌面卡片**显示最近三项 DDL。点标题看摘要，支持在线作答的作业可点右侧箭头进入作答。在「设置 → 最近 DDL 桌面卡片」开启卡片，拖动卡片标题调整位置。
 - **Android 小组件**可选「倒计时」「最近一项」和「截止列表」。拉高列表能看到更多作业，也能上下滑动。
 - **系统通知**在截止前提醒你。查看卡片或通知不会自动把作业标成已处理。
 - **Windows 托盘**在关闭主窗口后继续管理卡片、提醒和定时检查。再次打开快捷方式会回到原窗口。要停止后台运行，请从托盘菜单退出。
@@ -28,7 +28,7 @@ EasyDDL 是一款面向学生的作业截止日期（DDL）工具。平时在 **
 
 ## 下载
 
-打开 [GitHub Releases](https://github.com/Gni233/EasyDDL/releases) 选择安装包。Windows 日常使用可选 EXE 安装版，Android 下载 APK。
+打开 [最新正式版](https://github.com/Gni233/EasyDDL/releases/latest) 选择安装包。Windows 日常使用推荐 EXE 安装版，Android 下载 APK。
 
 | 文件 | 适用场景 |
 | --- | --- |
@@ -36,6 +36,10 @@ EasyDDL 是一款面向学生的作业截止日期（DDL）工具。平时在 **
 | `easyddl-win-x64-版本号.zip` | Windows x64，解压后打开 EasyDDL |
 | `easyddl-android-版本号.apk` | Android 8.0 及以上 |
 | `easyddl-win-notifications-x64-版本号.msix` | Windows 11 x64，使用系统通知收集时选这个版本，并同时下载随附的公钥证书 |
+
+**从 Windows 0.5.x 升级**
+
+先从托盘退出旧版。便携版用户请直接运行新版 EXE 安装包，或把新版 ZIP 解压到新目录，旧版便携更新器无法识别新的目录结构。原有数据保留在本机。若旧版设置过开机启动，请在新版设置里重新确认启动路径。
 
 ## 为什么用它
 
@@ -60,7 +64,7 @@ EasyDDL 是一款面向学生的作业截止日期（DDL）工具。平时在 **
 
 ## 工作方式与边界
 
-Windows 和 Android 都可以从系统通知收录 QQ、微信消息。Android 只能补读系统仍保留的通知。Windows 另外支持手动补收聊天历史，确认后会切到客户端前台搜索。微信补收会用到屏幕文字识别和剪贴板，QQ 主要读取客户端界面。首次作业补收最多回看四个月。
+Windows 11 通知版和 Android 可以从系统通知收录 QQ、微信消息。Android 只能补读系统仍保留的通知。Windows 各版本都支持手动补收聊天历史，首次作业补收最多回看四个月。普通 EXE 和 ZIP 也能发出截止提醒。
 
 来源页显示最近检查、实际覆盖范围和待确认信息。课程平台在应用内登录后检查，公开来源使用网页、订阅源或日历。
 
@@ -71,11 +75,11 @@ Windows 和 Android 都可以从系统通知收录 QQ、微信消息。Android �
 <details>
 <summary>第一次打开 EasyDDL</summary>
 
-| Windows 深色 | Android 浅色 |
+| Windows 浅色 | Android 浅色 |
 | :---: | :---: |
 | <img src="docs/images/easyddl-guide-windows.png" width="540" alt="Windows 首次引导，中央可连接国科大在线或先看示例"> | <img src="docs/images/easyddl-guide-android.png" width="160" alt="安卓首次引导，也可以从右下角跳过"> |
 
-不用登录就能试用。点「先看示例」，打开「多元函数微分」，可以看到两条群通知合成了一份作业。点「模拟收到延期」，这份作业会移到新的截止日。示例不会发出系统提醒。你可以在设置里单独清除示例，也可以重新打开「使用引导」。
+不用登录就能试用。点「先看示例」，打开「多元函数微分」，看看两条群通知如何合成一份作业。Windows 可点「模拟截止时间变更」，Android 可点「模拟收到延期」，让这份作业移到新的截止日。示例不会发出系统提醒。你可以在设置里单独清除示例，也可以重新打开「使用引导」。
 
 </details>
 
@@ -83,9 +87,9 @@ Windows 和 Android 都可以从系统通知收录 QQ、微信消息。Android �
 
 1. 双击 Windows x64 EXE 安装包，可从开始菜单打开 EasyDDL。也可以完整解压便携 ZIP，再打开 `EasyDDL.exe`。课程登录和作答使用 Microsoft Edge WebView2 运行时。
 2. 首次打开，点「连接国科大在线」登录。也可以点「先看示例」体验时间轴，或「跳过引导」稍后再连。
-3. 想收集群聊作业，在「汇入」里设置 QQ / 微信范围，或在「群聊同步」里按需补收聊天历史。
-4. 在「设置 → 最近DDL」把卡片添加到桌面；系统托盘可用时，之后关闭主窗口会转入托盘，卡片和提醒继续运行。
-5. 若要自动收集 QQ、微信的系统通知，使用 Windows 11 通知版 MSIX，从开始菜单打开 EasyDDL，再授权通知访问。便携版还可在设置中开启「登录 Windows 后自动运行」。
+3. 想收集群聊作业，在「汇入」里设置 QQ / 微信范围，或到「来源」选中 QQ 或微信，确认范围后补收聊天历史。
+4. 在「设置 → 最近 DDL 桌面卡片」打开卡片。系统托盘可用时，关闭主窗口后卡片和提醒继续运行。
+5. 若要自动收集 QQ、微信的系统通知，使用 Windows 11 通知版 MSIX，从开始菜单打开 EasyDDL，再授权通知访问。想要开机启动，可以在普通版设置里开启「登录 Windows 时后台启动」。
 
 > Windows 安装包使用开发证书，系统可能提示发布者不受信任。只有通知版 MSIX 需要管理员把随包公钥证书导入「受信任的人」。普通 EXE 和 ZIP 不需要安装证书。
 
@@ -163,8 +167,8 @@ Windows 数据目录：`%LOCALAPPDATA%\EasyDdl`。
 **需要一直开着主窗口吗？**
 不需要。系统托盘可用时，关闭主窗口会转入托盘，桌面卡片、提醒和同步继续运行。要停止后台服务，从托盘菜单选择「退出 EasyDDL（停止卡片和提醒）」。
 
-**为什么关窗后任务管理器里有时只剩 EasyDDLResident？**
-Windows 版在空闲时把托盘、卡片和下次唤醒时间交给 Rust 常驻进程，释放主窗口占用的内存。打开事项、临近提醒或要检查来源时，主程序会自动启动。有未保存的作答、正在进行的汇入或持续通知监听等任务时，主程序会保留在后台。
+**为什么关窗后还有 EasyDDL 进程？**
+Windows 0.6 起，`EasyDDL.exe` 负责主窗口、托盘、卡片和提醒。关窗后会释放主窗口绘图资源。读取课程网页、补查聊天历史或监听通知时，可能还会看到 `EasyDDLBridge.exe` 和 WebView2 进程。
 
 **为什么微信补查要把窗口切到前台？**
 因为个人微信没有给第三方读取普通群的官方接口。EasyDDL 选择在 UI 层模拟用户操作，而不是破解协议或解密本地数据库。
@@ -182,12 +186,11 @@ Windows 版在空闲时把托盘、卡片和下次唤醒时间交给 Rust 常驻
 
 ### Windows
 
-需要 Windows x64、Windows SDK、Visual Studio x64 C++ 生成工具、JDK 21 或更新版本。
-托盘组件使用 Rust 的 x64 MSVC 工具链。正式构建需要 Cargo，本地构建缺少 Cargo 时仍可使用内置托盘。
+Windows 主程序和辅助程序均用 Rust 编写，课程网页交互使用 WebView2 与内置脚本。构建需要 Windows x64、Windows SDK、Visual Studio x64 C++ 生成工具和 Rust stable 的 x86_64-pc-windows-msvc 工具链。
 
 ```powershell
-cargo test --locked --manifest-path windows/resident/Cargo.toml
-./windows/build.ps1 -Jdk <JDK目录>
+cargo test --workspace --locked --manifest-path windows/rust/Cargo.toml
+./windows/build.ps1
 ```
 
 脚本输出便携 ZIP 和 Windows 11 通知 MSIX。安装通知测试包前需导入随包公钥证书。
@@ -197,7 +200,7 @@ cargo test --locked --manifest-path windows/resident/Cargo.toml
 正式版使用 `-Release` 构建。编译器可通过 `-InnoSetupCompiler`、`EASYDDL_INNO_SETUP_COMPILER` 或 PATH 提供，通过 `-SigningThumbprint` 指定签名证书。
 
 ```powershell
-./windows/build.ps1 -Release -Jdk <JDK目录> -InnoSetupCompiler <ISCC.exe路径> -SigningThumbprint <证书指纹>
+./windows/build.ps1 -Release -InnoSetupCompiler <ISCC.exe路径> -SigningThumbprint <证书指纹>
 ```
 
 每次 Windows 正式发布都上传 EXE 安装版、便携 ZIP、通知版 MSIX 和证书，并将 EXE 一并写入发布页的 `SHA256SUMS.txt`。
@@ -217,8 +220,12 @@ cargo test --locked --manifest-path windows/resident/Cargo.toml
 ### 测试
 
 ```powershell
-.\tools\Test-Java.ps1 -Jdk <JDK目录>
+cargo test --workspace --locked --manifest-path windows/rust/Cargo.toml
+./tools/Test-WindowsPackaging.ps1
+./tools/Test-Java.ps1 -Jdk <JDK目录>
 ```
+
+Java 测试覆盖 Android 共用核心和 `tools/compat/windows-0.5` 中的旧版兼容性对照。Windows 安装包不包含 Java 运行时。
 
 ## 说明
 

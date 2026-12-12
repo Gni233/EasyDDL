@@ -1,0 +1,24 @@
+[package]
+name = "easyddl-editorbridge"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-browser = { path = "../browser" }
+easyddl-course-links = { path = "../courses/links" }
+easyddl-coursebridge = { path = "../coursebridge" }
+easyddl-osbridge = { path = "../osbridge" }
+base64 = "0.22"
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+url = "2"
+zeroize = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+] }

@@ -1,0 +1,22 @@
+[package]
+name = "easyddl-sources"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-actions = { path = "../actions" }
+easyddl-channels = { path = "../channels" }
+easyddl-courses = { path = "../courses" }
+easyddl-domain = { path = "../domain" }
+easyddl-feeds = { path = "../feeds" }
+easyddl-ingest = { path = "../ingest" }
+easyddl-model = { path = "../model" }
+easyddl-rules = { path = "../rules" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+base64 = "0.22"
+chrono = "0.4"
+easyddl-store = { path = "../store" }
+tempfile = "3"

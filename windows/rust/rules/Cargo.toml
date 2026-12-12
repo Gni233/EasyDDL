@@ -1,0 +1,15 @@
+[package]
+name = "easyddl-rules"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-domain = { path = "../domain" }
+easyddl-course-links = { path = "../courses/links" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = "0.4"
+regex = "1"
+unicode-normalization = "0.1"
+url = "2"

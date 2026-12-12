@@ -1,10 +1,6 @@
 param(
-    [string] $Jdk = $env:JAVA_HOME,
-    [string] $JsonJar = '',
-    [string] $WebView2Package = '',
     [string] $WindowsSdk = '',
-    [string] $VCTools = $env:VCToolsInstallDir,
-    [string] $SigningThumbprint = '',
+    [ValidatePattern('^([a-fA-F0-9]{40})?$')] [string] $SigningThumbprint = '',
     [string] $GitHubAppClientId = $env:EASYDDL_GITHUB_APP_CLIENT_ID,
     [string] $GitHubAppSlug = $env:EASYDDL_GITHUB_APP_SLUG,
     [string] $BuildRoot = '',
@@ -18,7 +14,81 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../tools/PackageDelivery.ps1')
-. (Join-Path $PSScriptRoot '../tools/JavaDependencies.ps1')
+
+function Build-WindowsBinaries([string] $TargetDirectory, [string] $SignerHash) {
+    $client = $env:EASYDDL_GITHUB_APP_CLIENT_ID
+    $slug = $env:EASYDDL_GITHUB_APP_SLUG
+    $pin = $env:EASYDDL_UPDATE_SIGNER_SHA256
+    $feedback = $env:EASYDDL_FEEDBACK_URL
+    $resourceCompiler = $env:EASYDDL_RC
+    $flags = $env:RUSTFLAGS
+    $encoded = $env:CARGO_ENCODED_RUSTFLAGS
+    try {
+        $env:EASYDDL_GITHUB_APP_CLIENT_ID = $GitHubAppClientId
+        $env:EASYDDL_GITHUB_APP_SLUG = $GitHubAppSlug
+        $env:EASYDDL_UPDATE_SIGNER_SHA256 = if ($SignerHash) { $SignerHash } else { $null }
+        if (!$feedback) { $env:EASYDDL_FEEDBACK_URL = $null }
+        if (!$resourceCompiler -and !$env:RC) { $env:EASYDDL_RC = Join-Path $sdk.FullName 'x64/rc.exe' }
+        # Keep the MSVC runtime and WebView2 loader inside the two native binaries.
+        if ($encoded) {
+            $env:CARGO_ENCODED_RUSTFLAGS = $encoded + [char]31 + '-Ctarget-feature=+crt-static'
+        } else {
+            $env:CARGO_ENCODED_RUSTFLAGS = $null
+            $env:RUSTFLAGS = "$flags -Ctarget-feature=+crt-static".Trim()
+        }
+        $arguments = @('build', '--release', '--locked', '--workspace', '--manifest-path', $cargoManifest,
+            '--target', 'x86_64-pc-windows-msvc', '--target-dir', $TargetDirectory,
+            '--bin', 'easyddl-desktop', '--bin', 'easyddl-bridge')
+        if ($SignerHash) { $arguments += @('--bin', 'easyddl-verify') }
+        & $cargo @arguments
+        if ($LASTEXITCODE -ne 0) { throw 'The Rust Windows release build failed.' }
+    } finally {
+        $env:EASYDDL_GITHUB_APP_CLIENT_ID = $client
+        $env:EASYDDL_GITHUB_APP_SLUG = $slug
+        $env:EASYDDL_UPDATE_SIGNER_SHA256 = $pin
+        $env:EASYDDL_FEEDBACK_URL = $feedback
+        $env:EASYDDL_RC = $resourceCompiler
+        $env:RUSTFLAGS = $flags
+        $env:CARGO_ENCODED_RUSTFLAGS = $encoded
+    }
+}
+
+function Write-WindowsPackageLogos([string] $Source, [string] $Destination) {
+    Add-Type -AssemblyName System.Drawing
+    New-Item -ItemType Directory -Path $Destination | Out-Null
+    $sizes = @{ 50 = 'StoreLogo'; 44 = 'Square44x44Logo'; 150 = 'Square150x150Logo' }
+    $image = [Drawing.Image]::FromFile($Source)
+    try {
+        foreach ($size in @($sizes.Keys) + @(16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256)) {
+            $bitmap = [Drawing.Bitmap]::new($size, $size)
+            try {
+                $graphics = [Drawing.Graphics]::FromImage($bitmap)
+                try {
+                    $graphics.CompositingMode = [Drawing.Drawing2D.CompositingMode]::SourceCopy
+                    $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                    $graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                    $graphics.DrawImage($image, 0, 0, $size, $size)
+                } finally { $graphics.Dispose() }
+                if ($sizes.ContainsKey($size)) {
+                    $names = @($sizes[$size])
+                } else {
+                    $target = "Square44x44Logo.targetsize-$size"
+                    $names = @($target, ($target + '_altform-unplated'), ($target + '_altform-lightunplated'))
+                }
+                foreach ($name in $names) {
+                    $bitmap.Save((Join-Path $Destination "$name.png"), [Drawing.Imaging.ImageFormat]::Png)
+                }
+            } finally { $bitmap.Dispose() }
+        }
+    } finally { $image.Dispose() }
+}
+
+function Sign-WindowsFiles([string[]] $Files) {
+    & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint @Files
+    if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Windows release files.' }
+    foreach ($file in $Files) { Confirm-WindowsSignature $file $cert.Thumbprint $verifier }
+}
+
 if ($Release -and !$InnoSetupCompiler) {
     $innoCommand = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($innoCommand) { $InnoSetupCompiler = $innoCommand.Source }
@@ -27,35 +97,31 @@ if ($Release -and !$InnoSetupCompiler) {
     throw 'A Windows release includes an EXE installer. Provide -InnoSetupCompiler or put ISCC.exe on PATH.'
 }
 if ($Release -and !$SigningThumbprint) {
-    throw 'Provide -SigningThumbprint to sign the Windows release installer and notification package.'
+    throw 'Provide -SigningThumbprint to sign the Windows release.'
 }
 if ($DeliveryDirectory) {
-    if (!$SigningThumbprint) { throw 'Direct delivery requires -SigningThumbprint for a verified Windows notification package.' }
+    if (!$SigningThumbprint) { throw 'Direct delivery requires -SigningThumbprint for a verified Windows package.' }
     $DeliveryDirectory = Confirm-PlainDirectory $DeliveryDirectory
-}
-if (-not $Jdk) {
-    $compiler = Get-Command javac -ErrorAction Stop
-    $Jdk = Split-Path (Split-Path $compiler.Source -Parent) -Parent
-}
-$jdkBin = Join-Path $Jdk 'bin'
-$javac = Join-Path $jdkBin 'javac.exe'
-$java = Join-Path $jdkBin 'java.exe'
-$jar = Join-Path $jdkBin 'jar.exe'
-$jpackage = Join-Path $jdkBin 'jpackage.exe'
-if (-not (Test-Path -LiteralPath $jpackage)) {
-    throw 'Use a Windows JDK 21 or newer that includes jpackage.'
 }
 
 $repo = Split-Path $PSScriptRoot -Parent
-$version = '0.5.173'
+$nativeDir = Join-Path $PSScriptRoot 'native'
+$manifestFile = Join-Path $nativeDir 'AppxManifest.xml'
+[xml] $manifest = Get-Content -LiteralPath $manifestFile -Raw -Encoding UTF8
+$packageVersion = [version] $manifest.Package.Identity.Version
+if ($packageVersion.Revision -ne 0) { throw 'The MSIX version must end in .0.' }
+$version = $packageVersion.ToString(3)
+$cargoManifest = Join-Path $PSScriptRoot 'rust/Cargo.toml'
+$cargo = (Get-Command cargo.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 if ($InnoSetupCompiler) {
     $InnoSetupCompiler = (Get-Item -LiteralPath $InnoSetupCompiler).FullName
+    $icoPath = (Get-Item -LiteralPath (Join-Path $PSScriptRoot 'rust/assets/EasyDDL.ico')).FullName
 }
 if ($InnoSetupChineseMessages) {
     if (!$InnoSetupCompiler) { throw 'Specify -InnoSetupCompiler to build a localized EXE installer.' }
     $InnoSetupChineseMessages = (Get-Item -LiteralPath $InnoSetupChineseMessages).FullName
 }
-if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
+if (!$GitHubAppClientId -and !$GitHubAppSlug) {
     $sharedConfig = Join-Path $repo 'core/src/main/resources/github-sync.properties'
     $registration = ConvertFrom-StringData (Get-Content -Raw -LiteralPath $sharedConfig)
     $GitHubAppClientId = $registration.client
@@ -64,175 +130,63 @@ if (-not $GitHubAppClientId -and -not $GitHubAppSlug) {
 if ($GitHubAppClientId -cnotmatch '^[A-Za-z0-9._-]{8,120}$' -or $GitHubAppSlug -cnotmatch '^[a-z0-9][a-z0-9-]{0,99}$') {
     throw 'Provide both a valid GitHub App Client ID and the app slug.'
 }
-if (-not $WindowsSdk) {
+if ($env:EASYDDL_FEEDBACK_URL -and $env:EASYDDL_FEEDBACK_URL -notmatch '^https://[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9/_-]+$') {
+    throw 'EASYDDL_FEEDBACK_URL must be an HTTPS endpoint.'
+}
+if (!$WindowsSdk) {
     $WindowsSdk = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10'
 }
-$metadataRoot = Join-Path $WindowsSdk 'UnionMetadata'
-$sdkVersion = Get-ChildItem -LiteralPath $metadataRoot -Directory |
-    Where-Object { $_.Name -match '^10\.\d+\.\d+\.\d+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'Windows.winmd')) } |
+$sdk = Get-ChildItem -LiteralPath (Join-Path $WindowsSdk 'bin') -Directory |
+    Where-Object { $_.Name -match '^10\.\d+\.\d+\.\d+$' -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName 'x64/makeappx.exe') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $_.FullName 'x64/makepri.exe') -PathType Leaf) } |
     Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
-if (-not $sdkVersion) { throw 'A Windows SDK with the WinRT metadata is required.' }
-$makeAppx = Join-Path $WindowsSdk ("bin/" + $sdkVersion.Name + "/x64/makeappx.exe")
-if (-not (Test-Path -LiteralPath $makeAppx)) { throw 'The Windows SDK makeappx tool is missing.' }
-$makePri = Join-Path (Split-Path $makeAppx -Parent) 'makepri.exe'
-if (-not (Test-Path -LiteralPath $makePri)) { throw 'The Windows SDK makepri tool is missing.' }
-$netFx = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319'
-$csc = Join-Path $netFx 'csc.exe'
-if (-not (Test-Path -LiteralPath $csc)) { throw 'The Windows .NET Framework compiler is missing.' }
-if (-not $VCTools) {
-    $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio/Installer/vswhere.exe'
-    if (Test-Path -LiteralPath $vswhere) {
-        $installation = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($installation) {
-            $toolVersion = (Get-Content -LiteralPath (Join-Path $installation 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt') -Raw).Trim()
-            $VCTools = Join-Path $installation ('VC/Tools/MSVC/' + $toolVersion)
-        }
+if (!$sdk) { throw 'Install the Windows SDK x64 makeappx and makepri tools.' }
+$makeAppx = Join-Path $sdk.FullName 'x64/makeappx.exe'
+$makePri = Join-Path $sdk.FullName 'x64/makepri.exe'
+$signerHash = $null
+if ($SigningThumbprint) {
+    $signTool = (Get-Item -LiteralPath (Join-Path $sdk.FullName 'x64/signtool.exe')).FullName
+    $cert = Get-Item -LiteralPath ("Cert:/CurrentUser/My/" + $SigningThumbprint)
+    if ($cert.Subject -cne $manifest.Package.Identity.Publisher -or !$cert.HasPrivateKey) {
+        throw 'The selected certificate must match the MSIX publisher and have a private key.'
     }
-}
-if (-not $VCTools) { throw 'Install the Visual Studio x64 C++ build tools to package Windows assignment forms.' }
-$nativeCompiler = Join-Path $VCTools 'bin/Hostx64/x64/cl.exe'
-if (-not (Test-Path -LiteralPath $nativeCompiler)) { throw 'The Visual Studio x64 C compiler is missing.' }
-
-$cache = Join-Path $PSScriptRoot 'build/dependencies'
-$javaDependencies = Resolve-EasyDdlJavaDependencies $cache $JsonJar
-$JsonJar = $javaDependencies.JsonJar
-$jsonName = $javaDependencies.JsonName
-$htmlJar = $javaDependencies.HtmlJar
-$markdownJar = $javaDependencies.MarkdownJar
-$markdownName = $javaDependencies.MarkdownName
-$tablesJar = $javaDependencies.TablesJar
-$tablesName = $javaDependencies.TablesName
-$htmlName = $javaDependencies.HtmlName
-$webviewVersion = '1.0.3800.47'
-$webviewName = "microsoft.web.webview2.$webviewVersion.nupkg"
-if (-not $WebView2Package) {
-    $WebView2Package = Join-Path $cache $webviewName
-    if (-not (Test-Path -LiteralPath $WebView2Package)) {
-        $nuget = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$webviewVersion/"
-        Invoke-WebRequest -Uri ($nuget + $webviewName) -OutFile $WebView2Package -TimeoutSec 25
-    }
-}
-$WebView2Package = (Get-Item -LiteralPath $WebView2Package).FullName
-$webViewSha = '56C9F26BDD07916A2D1949FB58A5C7E434DFA1173577DCA879206050C4E718DB'
-if ((Get-FileHash -LiteralPath $WebView2Package -Algorithm SHA256).Hash -ne $webViewSha) {
-    throw 'The WebView2 SDK does not match its pinned SHA-256.'
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $signerHash = [BitConverter]::ToString($sha.ComputeHash($cert.RawData)).Replace('-', '') }
+    finally { $sha.Dispose() }
 }
 
 $tag = [DateTime]::Now.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
-if (-not $BuildRoot) { $BuildRoot = Join-Path $PSScriptRoot 'build' }
-$build = (New-Item -ItemType Directory -Path (Join-Path $BuildRoot $tag)).FullName
-$work = Join-Path $build 'work'
-$classes = Join-Path $work 'classes'
-$inputDir = Join-Path $work 'input'
-$imageRoot = if ($KeepAppImage) { $build } else { $work }
-$imageDir = Join-Path $imageRoot 'image'
-New-Item -ItemType Directory -Path $work | Out-Null
+if (!$BuildRoot) { $BuildRoot = Join-Path $PSScriptRoot 'build' }
+if (!(Test-Path -LiteralPath $BuildRoot)) { New-Item -ItemType Directory -Path $BuildRoot | Out-Null }
+$build = (New-Item -ItemType Directory -Path (Join-Path (Confirm-PlainDirectory $BuildRoot) $tag)).FullName
+$work = (New-Item -ItemType Directory -Path (Join-Path $build 'work')).FullName
 $deliveryLog = Join-Path $build 'delivery.log'
-
 try {
     $deliveryTarget = if ($DeliveryDirectory) { $DeliveryDirectory } else { $build }
     "Delivery: $deliveryTarget" | Set-Content -LiteralPath $deliveryLog
-    New-Item -ItemType Directory -Path $classes, $inputDir, $imageDir | Out-Null
-
-    $sourceRoots = (Join-Path $repo 'core/src/main/java'), (Join-Path $PSScriptRoot 'src/main/java')
-    $sources = @(Get-ChildItem -LiteralPath $sourceRoots -Filter '*.java' -File -Recurse | ForEach-Object FullName)
-    & $javac --release 21 -encoding UTF-8 -cp "$JsonJar;$htmlJar;$markdownJar;$tablesJar" -d $classes @sources
-    if ($LASTEXITCODE -ne 0) { throw 'Windows Java compilation failed.' }
-    $brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_easyddl.png'
-    Copy-Item -LiteralPath $brandIcon -Destination (Join-Path $classes 'app/easyddl/windows/ic_easyddl.png')
-    Set-Content -Encoding ascii -LiteralPath (Join-Path $classes 'app/easyddl/windows/github-sync.properties') -Value @(
-        "client=$GitHubAppClientId", "slug=$GitHubAppSlug"
-    )
-
-    $icoPath = Join-Path $work 'easyddl.ico'
-    $iconClasspath = "$classes;$JsonJar"
-    $icons = Join-Path $classes 'app/easyddl/windows/icons'
-    & $java -cp $iconClasspath app.easyddl.windows.Workbench --write-icon $icoPath $icons
-    if ($LASTEXITCODE -ne 0) { throw 'Could not create the app icons.' }
-
-    $assembly = Join-Path $inputDir 'easyddl.jar'
-    $manifest = Join-Path $work 'JarManifest.mf'
-    Set-Content -Encoding ascii -LiteralPath $manifest -Value @('Manifest-Version: 1.0', "Class-Path: $jsonName $htmlName $markdownName $tablesName", '')
-    & $jar --create --file $assembly --manifest $manifest -C $classes .
-    if ($LASTEXITCODE -ne 0) { throw 'Could not assemble the app jar.' }
-    Copy-Item -LiteralPath $JsonJar -Destination (Join-Path $inputDir $jsonName)
-    Copy-Item -LiteralPath $htmlJar -Destination (Join-Path $inputDir $htmlName)
-    Copy-Item -LiteralPath $markdownJar -Destination (Join-Path $inputDir $markdownName)
-    Copy-Item -LiteralPath $tablesJar -Destination (Join-Path $inputDir $tablesName)
-
-    $packageArgs = @(
-        '--type', 'app-image', '--name', 'EasyDDL', '--app-version', $version, '--dest', $imageDir, '--input', $inputDir,
-        '--main-jar', 'easyddl.jar', '--main-class', 'app.easyddl.windows.Workbench', '--icon', $icoPath,
-        '--java-options', '-Djava.net.useSystemProxies=true', '--java-options', "-Deasyddl.version=$version",
-        '--java-options', '-Xms12m', '--java-options', '-XX:+UseSerialGC',
-        '--java-options', '-XX:MinHeapFreeRatio=15', '--java-options', '-XX:MaxHeapFreeRatio=30',
-        '--java-options', '-XX:TieredStopAtLevel=1',
-        '--add-modules', 'java.desktop,java.xml,jdk.crypto.ec,jdk.charsets'
-    )
-    if ($env:EASYDDL_FEEDBACK_URL) {
-        if ($env:EASYDDL_FEEDBACK_URL -notmatch '^https://[a-z0-9.-]+(?::[0-9]+)?/[a-z0-9/_-]+$') {
-            throw 'EASYDDL_FEEDBACK_URL must be an HTTPS endpoint.'
-        }
-        $packageArgs += @('--java-options', "-Deasyddl.feedback.url=$($env:EASYDDL_FEEDBACK_URL)")
-    }
-    & $jpackage @packageArgs
-    if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
-
-    $appDir = Join-Path $imageDir 'EasyDDL'
-    $resident = Join-Path $PSScriptRoot 'resident'
-    if (Get-Command cargo -CommandType Application -ErrorAction SilentlyContinue) {
-        $residentTarget = Join-Path $work 'rust'
-        & cargo build --release --locked --manifest-path (Join-Path $resident 'Cargo.toml') --target-dir $residentTarget
-        if ($LASTEXITCODE -ne 0) { throw 'Rust resident build failed.' }
-        Copy-Item -LiteralPath (Join-Path $residentTarget 'release/easyddl-resident.exe') -Destination (Join-Path $appDir 'EasyDDLResident.exe')
-    } elseif ($Release) {
-        throw 'Windows release builds require the Rust MSVC toolchain.'
-    } else {
-        Write-Warning 'Rust toolchain unavailable. This local build will use the built-in tray.'
-    }
+    $target = if ($env:CARGO_TARGET_DIR) {
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:CARGO_TARGET_DIR)
+    } else { Join-Path $work 'rust' }
+    Build-WindowsBinaries $target $signerHash
+    $binaries = Join-Path $target 'x86_64-pc-windows-msvc/release'
+    $verifier = Join-Path $binaries 'easyddl-verify.exe'
+    $imageRoot = if ($KeepAppImage) { $build } else { $work }
+    $appDir = (New-Item -ItemType Directory -Path (Join-Path $imageRoot 'image/EasyDDL')).FullName
+    $desktop = Join-Path $appDir 'EasyDDL.exe'
     $bridge = Join-Path $appDir 'EasyDDLBridge.exe'
-    $nativeDir = Join-Path $PSScriptRoot 'native'
-    $nativeSources = @(Get-ChildItem -LiteralPath $nativeDir -Filter '*.cs' -File | ForEach-Object FullName)
-    $webViewFiles = @('lib/net462/Microsoft.Web.WebView2.Core.dll', 'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
-        'runtimes/win-x64/native/WebView2Loader.dll', 'LICENSE.txt')
-    $webViewDir = Join-Path $work 'webview2'
-    New-Item -ItemType Directory -Path $webViewDir | Out-Null
-    & tar.exe -xf $WebView2Package -C $webViewDir @webViewFiles
-    if ($LASTEXITCODE -ne 0) { throw 'Could not extract the WebView2 SDK.' }
-    foreach ($file in $webViewFiles) {
-        $target = if ($file -eq 'LICENSE.txt') { 'WebView2-LICENSE.txt' } else { Split-Path $file -Leaf }
-        Copy-Item -LiteralPath (Join-Path $webViewDir $file) -Destination (Join-Path $appDir $target)
-    }
+    Copy-Item -LiteralPath (Join-Path $binaries 'easyddl-desktop.exe') -Destination $desktop
+    Copy-Item -LiteralPath (Join-Path $binaries 'easyddl-bridge.exe') -Destination $bridge
+    $payload = Get-WindowsPayloadNames
     $courseAssets = Join-Path $repo 'core/src/main/assets'
-    Copy-Item -LiteralPath (Join-Path $courseAssets 'chaoxing-assignments.js'),(Join-Path $courseAssets 'chaoxing-courses.js'),
-        (Join-Path $courseAssets 'chaoxing-work-detail.js'),(Join-Path $courseAssets 'chaoxing-work-previews.js'),
-        (Join-Path $courseAssets 'chaoxing-local-draft.js') -Destination $appDir
-    $metadata = Join-Path $sdkVersion.FullName 'Windows.winmd'
-    $references = @('System.Runtime', 'System.Threading.Tasks', 'System.Collections', 'System.Runtime.WindowsRuntime',
-        'System.Runtime.InteropServices.WindowsRuntime') | ForEach-Object { '/reference:' + (Join-Path $netFx ($_ + '.dll')) }
-    $automation = @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase') |
-        ForEach-Object { '/reference:' + (Join-Path $netFx ('WPF/' + $_ + '.dll')) }
-    $bridgeArgs = @('/nologo', '/codepage:65001', '/target:winexe', '/platform:x64', "/out:$bridge", "/reference:$metadata",
-        '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.Security.dll',
-        '/reference:System.Web.dll', '/reference:System.Web.Extensions.dll',
-        ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.Core.dll')),
-        ('/reference:' + (Join-Path $appDir 'Microsoft.Web.WebView2.WinForms.dll'))) + $references + $automation + $nativeSources
-    & $csc @bridgeArgs
-    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows bridge.' }
-
-    $sdkIncludes = Join-Path $WindowsSdk ('Include/' + $sdkVersion.Name)
-    $sdkLibraries = Join-Path $WindowsSdk ('Lib/' + $sdkVersion.Name)
-    $hostIncludes = @((Join-Path $Jdk 'include'), (Join-Path $Jdk 'include/win32'), (Join-Path $VCTools 'include')) +
-        @('shared', 'ucrt', 'um' | ForEach-Object { Join-Path $sdkIncludes $_ })
-    $hostLibraries = @((Join-Path $VCTools 'lib/x64'), (Join-Path $sdkLibraries 'um/x64'), (Join-Path $sdkLibraries 'ucrt/x64'))
-    $hostArguments = @('/nologo', '/LD', '/O2', '/MT', ('/Fo' + (Join-Path $work 'AssignmentHost.obj')),
-        ('/Fe' + (Join-Path $appDir 'EasyDDLAssignmentHost.dll'))) +
-        @($hostIncludes | ForEach-Object { '/I' + $_ }) +
-        @((Join-Path $nativeDir 'AssignmentHost.c'), (Join-Path $Jdk 'lib/jawt.lib'), 'user32.lib', 'dwmapi.lib', '/link',
-            ('/IMPLIB:' + (Join-Path $work 'AssignmentHost.lib'))) +
-        @($hostLibraries | ForEach-Object { '/LIBPATH:' + $_ })
-    & $nativeCompiler @hostArguments
-    if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows assignment host.' }
+    foreach ($name in $payload) {
+        if ($name.EndsWith('.js')) {
+            Copy-Item -LiteralPath (Join-Path $courseAssets $name) -Destination $appDir
+        }
+    }
+    Confirm-WindowsExecutable $desktop $version
+    Confirm-WindowsExecutable $bridge $version
+    if ($SigningThumbprint) { Sign-WindowsFiles @($desktop, $bridge) }
 
     $installer = $null
     if ($InnoSetupCompiler) {
@@ -247,55 +201,55 @@ try {
         if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $installer -PathType Leaf)) {
             throw 'Could not build the Windows EXE installer.'
         }
+        Confirm-WindowsInstaller $installer $version
     }
 
     $zip = Join-Path $work "easyddl-win-x64-$version.zip"
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
-        # Existing portable updaters require this exact ZIP prefix.
-        foreach ($file in Get-ChildItem -LiteralPath $appDir -File -Recurse) {
-            $path = $file.FullName.Substring($appDir.Length + 1).Replace('\', '/')
-            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, "EasyDdl/$path",
-                [IO.Compression.CompressionLevel]::Optimal)
+        foreach ($name in $payload) {
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,
+                (Join-Path $appDir $name), "EasyDDL/$name", [IO.Compression.CompressionLevel]::Optimal)
         }
     } finally { $archive.Dispose() }
-    [xml] $packageManifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'native/AppxManifest.xml') -Raw
-    $packageManifest.Package.Identity.Version = "$version.0"
-    $appxManifest = Join-Path $appDir 'AppxManifest.xml'
-    $packageManifest.Save($appxManifest)
-    & $java -cp $iconClasspath app.easyddl.windows.Workbench --write-msix-icons (Join-Path $appDir 'assets')
-    if ($LASTEXITCODE -ne 0) { throw 'Could not create Windows package images.' }
+
+    # Keep package identity and tile resources out of the portable image and installer.
+    $msixRoot = (New-Item -ItemType Directory -Path (Join-Path $work 'msix')).FullName
+    foreach ($name in $payload) { Copy-Item -LiteralPath (Join-Path $appDir $name) -Destination $msixRoot }
+    $appxManifest = Join-Path $msixRoot 'AppxManifest.xml'
+    Copy-Item -LiteralPath $manifestFile -Destination $appxManifest
+    $brandIcon = Join-Path $repo 'core/src/main/res/drawable-nodpi/ic_easyddl.png'
+    Write-WindowsPackageLogos $brandIcon (Join-Path $msixRoot 'assets')
     $priConfig = Join-Path $work 'priconfig.xml'
     & $makePri createconfig /cf $priConfig /dq en-US /o
     if ($LASTEXITCODE -ne 0) { throw 'Could not configure Windows package resource indexing.' }
-    & $makePri new /pr $appDir /cf $priConfig /mn $appxManifest /of (Join-Path $appDir 'resources.pri') /o
+    & $makePri new /pr $msixRoot /cf $priConfig /mn $appxManifest /of (Join-Path $msixRoot 'resources.pri') /o
     if ($LASTEXITCODE -ne 0) { throw 'Could not index Windows package resources.' }
     $msix = Join-Path $work "easyddl-win-notifications-x64-$version.msix"
-    & $makeAppx pack /d $appDir /p $msix /o
+    & $makeAppx pack /d $msixRoot /p $msix /o
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the Windows notification package.' }
+
+    $files = [ordered] @{}
     if ($SigningThumbprint) {
-        $cert = Get-Item -LiteralPath ("Cert:/CurrentUser/My/" + $SigningThumbprint)
-        if ($cert.Subject -ne 'CN=EasyDdl Development' -or -not $cert.HasPrivateKey) {
-            throw 'The selected certificate must have the EasyDdl Development publisher and a private key.'
-        }
-        $signTool = Join-Path (Split-Path $makeAppx -Parent) 'signtool.exe'
         $signTargets = @($msix)
         if ($installer) { $signTargets += $installer }
-        & $signTool sign /fd SHA256 /s My /sha1 $cert.Thumbprint @signTargets
-        if ($LASTEXITCODE -ne 0) { throw 'Could not sign the Windows packages.' }
+        Sign-WindowsFiles $signTargets
+        Confirm-WindowsPackages $zip $msix $version $cert.Thumbprint $appDir $verifier
         $publicCert = Join-Path $work 'easyddl-notifications-dev.cer'
-        Export-Certificate -Cert $cert -FilePath $publicCert | Out-Null
+        [IO.File]::WriteAllBytes($publicCert, $cert.RawData)
+        $files[[IO.Path]::GetFileName($publicCert)] = $publicCert
+        "Verified release signatures against the public certificate." | Add-Content -LiteralPath $deliveryLog
+    } else {
+        $unsigned = [IO.Compression.ZipFile]::OpenRead($msix)
+        try { Compare-WindowsPortable $zip (Get-WindowsPackageEntries $unsigned $version) $appDir }
+        finally { $unsigned.Dispose() }
     }
-    if ($DeliveryDirectory) {
-        Confirm-WindowsPackages $zip $msix $version $cert.Thumbprint
-        "Verified Windows version $version, signature and matching app libraries." | Add-Content -LiteralPath $deliveryLog
-    }
-    $files = [ordered] @{}
-    if ($SigningThumbprint) { $files[[IO.Path]::GetFileName($publicCert)] = $publicCert }
+    "Verified Windows $version executable versions, package identity and matching payloads." | Add-Content -LiteralPath $deliveryLog
     if ($installer) { $files[[IO.Path]::GetFileName($installer)] = $installer }
     foreach ($file in @($zip, $msix)) { $files[[IO.Path]::GetFileName($file)] = $file }
-    if ($KeepAppImage) { Write-Output (Join-Path $appDir 'EasyDDL.exe') }
+    if ($KeepAppImage) { Write-Output $desktop }
     foreach ($art in (Publish-VerifiedPackages $deliveryTarget $files)) {
         "Package: $($art.Path) (SHA-256 $($art.Hash))" | Add-Content -LiteralPath $deliveryLog
         Write-Output $art.Path

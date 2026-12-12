@@ -1,0 +1,21 @@
+[package]
+name = "easyddl-channels"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-domain = { path = "../domain" }
+easyddl-course-links = { path = "../courses/links" }
+easyddl-store = { path = "../store" }
+easyddl-rules = { path = "../rules" }
+easyddl-ingest = { path = "../ingest" }
+easyddl-chatbridge = { path = "../chatbridge" }
+easyddl-osbridge = { path = "../osbridge" }
+easyddl-model = { path = "../model" }
+base64 = "0.22"
+chrono = "0.4"
+regex = "1"
+sha2 = "0.10"
+serde_json = { version = "1", features = ["preserve_order"] }
+unicode-normalization = "0.1"

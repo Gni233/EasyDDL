@@ -6,7 +6,7 @@
     IgnorableNamespaces="uap uap3 rescap">
     <Identity Name="EasyDdl.Workbench"
         Publisher="CN=EasyDdl Development"
-        Version="0.5.4.0" ProcessorArchitecture="x64" />
+        Version="0.6.0.0" ProcessorArchitecture="x64" />
     <Properties>
         <DisplayName>EasyDDL</DisplayName>
         <PublisherDisplayName>EasyDDL</PublisherDisplayName>

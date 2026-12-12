@@ -1,0 +1,10 @@
+[package]
+name = "easyddl-appearance"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-domain = { path = "../domain" }
+easyddl-store = { path = "../store" }
+serde_json = { version = "1", features = ["preserve_order"] }

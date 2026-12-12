@@ -1,0 +1,15 @@
+[package]
+name = "easyddl-residency"
+version = "0.6.0"
+edition = "2021"
+publish = false
+description = "Test-only guard and paint counters for isolated Windows desktop QA"
+
+[dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,24 @@
+[package]
+name = "easyddl-sync"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-osbridge = { path = "../osbridge" }
+easyddl-syncstate = { path = "../syncstate" }
+aes = { version = "0.8", features = ["zeroize"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "zeroize"] }
+base64 = "0.22"
+chrono = "0.4"
+getrandom = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+url = "2"
+uuid = { version = "1", features = ["serde"] }
+zeroize = { version = "1", features = ["serde"] }
+
+[dev-dependencies]
+easyddl-domain = { path = "../domain" }

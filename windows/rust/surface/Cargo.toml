@@ -1,0 +1,12 @@
+[package]
+name = "easyddl-surface"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-paint = { path = "../paint" }
+easyddl-edits = { path = "../edits" }
+easyddl-frame = { path = "../frame" }
+easyddl-appearance = { path = "../appearance" }
+easyddl-access = { path = "../access" }

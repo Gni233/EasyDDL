@@ -1,0 +1,18 @@
+[package]
+name = "easyddl-bridge"
+version = "0.6.0"
+edition = "2021"
+publish = false
+build = "../resources.rs"
+
+[build-dependencies]
+sha2 = "0.10"
+
+[dependencies]
+easyddl-osbridge = { path = "../osbridge" }
+easyddl-browser = { path = "../browser" }
+easyddl-chatbridge = { path = "../chatbridge" }
+easyddl-coursebridge = { path = "../coursebridge" }
+easyddl-editorbridge = { path = "../editorbridge" }
+easyddl-mediabridge = { path = "../mediabridge" }
+sha2 = "0.10"

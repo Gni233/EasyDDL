@@ -1,0 +1,21 @@
+[package]
+name = "easyddl-courses"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-actions = { path = "../actions" }
+easyddl-channels = { path = "../channels" }
+easyddl-course-links = { path = "links" }
+easyddl-dates = { path = "../dates" }
+easyddl-domain = { path = "../domain" }
+easyddl-ingest = { path = "../ingest" }
+easyddl-rules = { path = "../rules" }
+easyddl-store = { path = "../store" }
+easyddl-syncstate = { path = "../syncstate" }
+easyddl-work = { path = "../assignments/work" }
+base64 = "0.22"
+chrono = "0.4"
+serde_json = { version = "1", features = ["preserve_order"] }
+tempfile = "3"

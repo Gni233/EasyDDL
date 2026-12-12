@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "desktop", "bridge", "engine", "domain", "store", "sync", "syncstate",
+    "reminders", "actions", "dates", "rules", "ingest", "ingest/links",
+    "conversation", "agent", "model", "intake", "feeds", "lectures",
+    "sources", "courses", "courses/links", "assignments", "assignments/work",
+    "frame", "surface", "paint", "markdown", "appearance", "axis", "edits", "access",
+    "shell", "card", "channels", "browser", "coursebridge", "chatbridge",
+    "mediabridge", "osbridge", "editorbridge", "updates",
+    "compat", "assignments/offline-fixtures", "residency",
+]
+default-members = ["desktop", "bridge"]
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 8

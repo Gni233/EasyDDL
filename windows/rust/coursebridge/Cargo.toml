@@ -1,0 +1,16 @@
+[package]
+name = "easyddl-coursebridge"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-browser = { path = "../browser" }
+easyddl-osbridge = { path = "../osbridge" }
+base64 = "0.22"
+futures-channel = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+url = "2"
+zeroize = "1"

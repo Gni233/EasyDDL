@@ -1,0 +1,21 @@
+[package]
+name = "easyddl-conversation"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-actions = { path = "../actions" }
+easyddl-agent = { path = "../agent" }
+easyddl-appearance = { path = "../appearance" }
+easyddl-channels = { path = "../channels" }
+easyddl-domain = { path = "../domain" }
+easyddl-intake = { path = "../intake" }
+easyddl-lectures = { path = "../lectures" }
+easyddl-model = { path = "../model" }
+easyddl-rules = { path = "../rules" }
+easyddl-sources = { path = "../sources" }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3"

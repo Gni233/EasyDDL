@@ -1,0 +1,59 @@
+[package]
+name = "easyddl-desktop"
+version = "0.6.0"
+edition = "2021"
+publish = false
+build = "../resources.rs"
+
+[build-dependencies]
+sha2 = "0.10"
+
+[dependencies]
+easyddl-engine = { path = "../engine" }
+easyddl-surface = { path = "../surface" }
+easyddl-frame = { path = "../frame" }
+easyddl-access = { path = "../access" }
+easyddl-edits = { path = "../edits" }
+easyddl-paint = { path = "../paint" }
+easyddl-appearance = { path = "../appearance" }
+easyddl-shell = { path = "../shell" }
+easyddl-card = { path = "../card" }
+easyddl-actions = { path = "../actions" }
+easyddl-assignments = { path = "../assignments" }
+easyddl-axis = { path = "../axis" }
+easyddl-channels = { path = "../channels" }
+easyddl-conversation = { path = "../conversation" }
+easyddl-courses = { path = "../courses" }
+easyddl-dates = { path = "../dates" }
+easyddl-domain = { path = "../domain" }
+easyddl-ingest = { path = "../ingest" }
+easyddl-intake = { path = "../intake" }
+easyddl-model = { path = "../model" }
+easyddl-osbridge = { path = "../osbridge" }
+easyddl-reminders = { path = "../reminders" }
+easyddl-rules = { path = "../rules" }
+easyddl-sources = { path = "../sources" }
+easyddl-store = { path = "../store" }
+easyddl-sync = { path = "../sync" }
+easyddl-syncstate = { path = "../syncstate" }
+easyddl-updates = { path = "../updates" }
+easyddl-mediabridge = { path = "../mediabridge" }
+chrono = "0.4"
+serde_json = "1"
+url = "2"
+windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Graphics_Dwm","Win32_UI_Input_KeyboardAndMouse","Win32_UI_WindowsAndMessaging","Win32_System_Threading"]}
+
+[features]
+isolated-qa = ["dep:easyddl-residency"]
+
+[dependencies.easyddl-residency]
+path = "../residency"
+optional = true
+
+[dependencies.easyddl-markdown]
+path = "../markdown"
+
+[dev-dependencies]
+tempfile = "3"
+png = "0.18"
+windows-sys = {version="0.61", features=["Win32_Security","Win32_Graphics_Gdi","Win32_System_StationsAndDesktops","Win32_UI_Input_Ime"]}

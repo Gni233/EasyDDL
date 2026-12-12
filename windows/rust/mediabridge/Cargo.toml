@@ -1,0 +1,21 @@
+[package]
+name = "easyddl-mediabridge"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-browser = { path = "../browser" }
+easyddl-coursebridge = { path = "../coursebridge" }
+easyddl-work = { path = "../assignments/work" }
+serde_json = { version = "1", features = ["preserve_order"] }
+url = "2"
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+zeroize = "1"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+] }

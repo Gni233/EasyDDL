@@ -1,0 +1,20 @@
+[package]
+name = "easyddl-lectures"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-domain = { path = "../domain" }
+easyddl-feeds = { path = "../feeds" }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+regex = "1"
+scraper = { version = "0.24", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+unicode-normalization = "0.1"
+url = "2"
+
+[dev-dependencies]
+easyddl-ingest = { path = "../ingest" }

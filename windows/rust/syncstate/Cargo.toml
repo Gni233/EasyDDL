@@ -1,0 +1,22 @@
+[package]
+name = "easyddl-syncstate"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-domain = { path = "../domain" }
+easyddl-action-links = { path = "../ingest/links" }
+easyddl-course-links = { path = "../courses/links" }
+easyddl-dates = { path = "../dates" }
+easyddl-rules = { path = "../rules" }
+easyddl-actions = { path = "../actions" }
+easyddl-work = { path = "../assignments/work" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = "0.4"
+md-5 = "0.10"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
+regex = "1"
+url = "2"

@@ -5,7 +5,9 @@
 /build/
 /out/
 /windows/build/
-/windows/resident/target/
+/tools/compat/windows-0.5/resident/target/
+/windows/rust/**/target/
+/windows/rust/*/**/Cargo.lock
 *.iml
 *.apk
 *.jks

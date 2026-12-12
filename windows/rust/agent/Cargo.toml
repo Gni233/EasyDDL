@@ -1,0 +1,24 @@
+[package]
+name = "easyddl-agent"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+easyddl-domain = { path = "../domain" }
+easyddl-actions = { path = "../actions" }
+easyddl-appearance = { path = "../appearance" }
+easyddl-channels = { path = "../channels" }
+easyddl-courses = { path = "../courses" }
+easyddl-dates = { path = "../dates" }
+easyddl-intake = { path = "../intake" }
+easyddl-lectures = { path = "../lectures" }
+easyddl-model = { path = "../model" }
+easyddl-reminders = { path = "../reminders" }
+easyddl-rules = { path = "../rules" }
+
+[dev-dependencies]
+tempfile = "3"

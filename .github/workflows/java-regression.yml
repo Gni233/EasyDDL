@@ -1,4 +1,4 @@
-name: Java regression
+name: EasyDDL regression
 
 on: [push, pull_request, workflow_dispatch]
 
@@ -6,6 +6,32 @@ permissions:
   contents: read
 
 jobs:
+  windows-rust:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows/rust
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint Windows application and bridge
+        run: cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+      - name: Test Windows application, bridge and data compatibility
+        run: cargo test --locked --workspace --no-fail-fast
+      - name: Test embedded pages with isolated browser profiles
+        run: |
+          $env:EASYDDL_BROWSER_TEST_ROOT = Join-Path $env:RUNNER_TEMP 'browser'
+          $env:EASYDDL_COURSEBRIDGE_TEST_ROOT = Join-Path $env:RUNNER_TEMP 'courses'
+          New-Item -ItemType Directory -Force -Path $env:EASYDDL_BROWSER_TEST_ROOT,$env:EASYDDL_COURSEBRIDGE_TEST_ROOT | Out-Null
+          cargo test --locked -p easyddl-browser -p easyddl-coursebridge -p easyddl-editorbridge -- --ignored --test-threads=1
+      - name: Check Windows packaging and upgrades
+        run: ../../tools/Test-WindowsPackaging.ps1
+
   java-regression:
     runs-on: windows-latest
     timeout-minutes: 10
@@ -17,15 +43,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Run shared and Windows Java regressions
+      - name: Check Android core and the Windows 0.5 compatibility reference
         shell: pwsh
         run: ./tools/Test-Java.ps1
-      - name: Test Windows resident
-        shell: bash
-        run: |
-          cargo fmt --manifest-path windows/resident/Cargo.toml -- --check
-          cargo clippy --locked --manifest-path windows/resident/Cargo.toml --all-targets -- -D warnings
-          cargo test --locked --manifest-path windows/resident/Cargo.toml
 
   android:
     runs-on: ubuntu-latest

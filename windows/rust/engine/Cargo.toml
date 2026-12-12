@@ -1,0 +1,28 @@
+[package]
+name = "easyddl-engine"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-feeds = { path = "../feeds" }
+easyddl-actions = { path = "../actions" }
+easyddl-assignments = { path = "../assignments" }
+easyddl-channels = { path = "../channels" }
+easyddl-conversation = { path = "../conversation" }
+easyddl-courses = { path = "../courses" }
+easyddl-dates = { path = "../dates" }
+easyddl-domain = { path = "../domain" }
+easyddl-ingest = { path = "../ingest" }
+easyddl-intake = { path = "../intake" }
+easyddl-model = { path = "../model" }
+easyddl-reminders = { path = "../reminders" }
+easyddl-rules = { path = "../rules" }
+easyddl-sources = { path = "../sources" }
+easyddl-store = { path = "../store" }
+easyddl-sync = { path = "../sync" }
+easyddl-syncstate = { path = "../syncstate" }
+chrono = "0.4"
+serde_json = {version="1",features=["preserve_order"]}
+[dev-dependencies]
+tempfile = "3"

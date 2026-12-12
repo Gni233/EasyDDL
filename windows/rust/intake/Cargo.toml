@@ -1,0 +1,25 @@
+[package]
+name = "easyddl-intake"
+version = "0.6.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+easyddl-domain = { path = "../domain" }
+easyddl-course-links = { path = "../courses/links" }
+easyddl-work = { path = "../assignments/work" }
+easyddl-actions = { path = "../actions" }
+easyddl-dates = { path = "../dates" }
+easyddl-rules = { path = "../rules" }
+easyddl-reminders = { path = "../reminders" }
+easyddl-ingest = { path = "../ingest" }
+easyddl-channels = { path = "../channels" }
+easyddl-feeds = { path = "../feeds" }
+easyddl-lectures = { path = "../lectures" }
+easyddl-syncstate = { path = "../syncstate" }
+chrono = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+unicode-normalization = "0.1"

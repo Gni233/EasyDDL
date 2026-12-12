@@ -1,0 +1,20 @@
+[
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&answerId=0","mooc.mooc.ucas.edu.cn|answerid=0&clazzid=7&courseid=543&workid=102","543/7",true,true,"2-Y1Y-1YY1Y-1Y-0--0--0--1--1--0--0--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&answerId=41","mooc.mooc.ucas.edu.cn|answerid=41&clazzid=7&courseid=543&workid=102","543/7",true,true,"1--2-Y0--2-Y2-Y0--0--0--1--1--0--1--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&answerId=42","mooc.mooc.ucas.edu.cn|answerid=42&clazzid=7&courseid=543&workid=102","543/7",true,false,"1--0--2-Y0--0--0--0--0--1--1--0--0--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&answerId=41&opaque=1","mooc.mooc.ucas.edu.cn|answerid=41&clazzid=7&courseid=543&workid=102","543/7",true,true,"1--2-Y0--2-Y2-Y0--0--0--1--1--0--1--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&classId=7&workId=102&answerId=41","mooc.mooc.ucas.edu.cn|answerid=41&classid=7&courseid=543&workid=102","543/7",true,true,"1--2-Y0--2-Y2-Y0--0--0--1--1--0--1--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=9&workId=102&answerId=41","mooc.mooc.ucas.edu.cn|answerid=41&clazzid=9&courseid=543&workid=102","543/9",false,false,"0--0--0--0--0--2-Y0--0--0--0--0--1--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=987&clazzId=7&workId=102&answerId=41","mooc.mooc.ucas.edu.cn|answerid=41&clazzid=7&courseid=987&workid=102","987/7",false,false,"0--0--0--0--0--0--2-Y0--0--0--0--0--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=108&answerId=41","mooc.mooc.ucas.edu.cn|answerid=41&clazzid=7&courseid=543&workid=108","543/7",true,false,"0--0--0--0--0--0--0--2-Y0--0--0--1--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&workAnswerId=41","mooc.mooc.ucas.edu.cn|clazzid=7&courseid=543&workanswerid=41&workid=102","543/7",true,true,"1--1--1-Y1--1--0--0--0--2-Y1--0--0--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&workAnswerId=0","mooc.mooc.ucas.edu.cn|clazzid=7&courseid=543&workanswerid=0&workid=102","543/7",true,true,"1--1--1-Y1--1--0--0--0--1Y-2-Y0--0--0--"],
+  ["https://mooc1.chaoxing.com/work/task?courseId=543&clazzId=7&workId=102&answerId=41","mooc1.chaoxing.com|answerid=41&clazzid=7&courseid=543&workid=102","543/7",false,false,"0--0--0--0--0--0--0--0--0--0--2-Y0--0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&answerId=41","mooc.mooc.ucas.edu.cn|answerid=41&courseid=543","543",false,true,"0--1--0--1--1--1-Y0--1-Y0--0--0--2-Y0--"],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?workId=102","mooc.mooc.ucas.edu.cn|workid=102","",false,false,"0--0--0--0--0--0--0--0--0--0--0--0--2-Y"],
+  ["https://mooc.mooc.ucas.edu.cn/work/worklist?courseId=543&clazzId=7","",""],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&answerId=41&classId=9","",""],
+  ["https://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&answerId=41&answerId=42","",""],
+  ["http://mooc.mooc.ucas.edu.cn/work/task?courseId=543&clazzId=7&workId=102&answerId=41","",""],
+  ["https://example.org/work/task?courseId=543&clazzId=7&workId=102&answerId=41","",""]
+]
