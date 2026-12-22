@@ -1,6 +1,13 @@
 use super::*;
 use easyddl_axis::{Focus as AxisFocus, Frame};
 
+fn filter_active(selection: Option<(chrono::NaiveDate, bool)>, action: Act) -> bool {
+    match action {
+        Act::Day(day, archived) => selection == Some((day, archived)),
+        _ => false,
+    }
+}
+
 impl Agenda {
     pub(super) fn compute_axis(&mut self, s: &Ui<'_>, w: f32, limit: f32) -> Frame {
         let style = &s.theme.style;
@@ -65,7 +72,7 @@ impl Agenda {
             let label = r(node.label_bounds);
             let date_controls = Act::Day(node.day, !node.completed.is_empty() && node.count == 0);
             if label.w > 0. {
-                let active = node.filtered;
+                let active = filter_active(self.day, date_controls);
                 let v = s.control(
                     label.inset(-2., 0.),
                     date_controls,
@@ -76,7 +83,7 @@ impl Agenda {
                 if v.hover || active {
                     s.c.fill(label.inset(-2., 0.), 5., p.selected);
                 }
-                let c = if node.today || node.filtered || v.hover {
+                let c = if node.today || active || v.hover {
                     p.ink
                 } else if node.past || node.historical {
                     p.muted
@@ -95,14 +102,17 @@ impl Agenda {
             }
             let trace = r(node.completed_bounds);
             if !node.completed.is_empty() && trace.w > 0. {
+                let action = Act::Day(node.day, true);
+                let separate = node.count > 0 || !s.visible(label.inset(-2., 0.));
+                let active = filter_active(self.day, action) && separate;
                 let v = s.control(
                     trace,
-                    Act::Day(node.day, true),
+                    action,
                     &node.completed,
-                    Role::Button,
+                    if separate { Role::Tab(active) } else { Role::Button },
                     true,
                 );
-                if v.hover {
+                if v.hover || active {
                     s.c.fill(trace, 5., p.selected);
                 }
                 s.c.text(
@@ -220,5 +230,25 @@ impl Agenda {
             );
         }
         s.end_pane(b.h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn timeline_tab_selection_distinguishes_pending_and_completed_on_one_day() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let open = Act::Day(date, false);
+        let done = Act::Day(date, true);
+        assert!(filter_active(Some((date, false)), open));
+        assert!(!filter_active(Some((date, false)), done));
+        assert!(!filter_active(Some((date, true)), open));
+        assert!(filter_active(Some((date, true)), done));
+        assert!(!filter_active(None, open));
+        assert!(!filter_active(None, done));
+        assert!(!filter_active(Some((date.succ_opt().unwrap(), true)), done));
     }
 }

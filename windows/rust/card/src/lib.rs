@@ -143,7 +143,7 @@ impl DesktopCard {
             self.preference_problem = if enabled {
                 "卡片仅本次显示，无法保存设置"
             } else {
-                "卡片已关闭，无法保存设置"
+                "卡片已关闭，但未能保存。下次启动时可能再次显示。"
             }
             .into();
             result = Err(self.preference_problem.clone());

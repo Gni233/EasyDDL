@@ -1,6 +1,24 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/deadline_widget_single"
     style="@style/DeadlineWidgetRow">
-    <TextView android:id="@+id/deadline_widget_item_title" style="@style/DeadlineWidgetItemTitle" />
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+        <TextView android:id="@+id/deadline_widget_item_title" style="@style/DeadlineWidgetItemTitle" />
+        <TextView
+            android:id="@+id/deadline_widget_item_detail"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="end"
+            android:importantForAccessibility="no"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="@color/deadline_widget_muted"
+            android:textSize="11sp"
+            android:visibility="gone" />
+    </LinearLayout>
     <TextView android:id="@+id/deadline_widget_item_time" style="@style/DeadlineWidgetTime" />
 </LinearLayout>

@@ -5,11 +5,15 @@ import app.easyddl.core.harness.Tool;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
@@ -82,25 +86,86 @@ public record InterfaceStyle(CustomAppearance colors, int text, int spacing, int
 
     public static InterfaceStyle read(Path directory) {
         try {
-            var source = new String(Files.readAllBytes(directory.resolve(FILE)), StandardCharsets.UTF_8);
-            return decode(new JSONObject(source), DEFAULT, PaperColors.LIGHT, true);
+            return decodeStored(readDocument(directory.resolve(FILE)));
         } catch (IOException | JSONException | IllegalArgumentException ignored) {
             return DEFAULT.withColors(CustomAppearance.read(directory));
         }
     }
 
-    public void save(Path directory) throws IOException {
-        var temporary = Files.createTempFile(directory, "interface-style-", ".tmp");
-        var destination = directory.resolve(FILE);
+    /** Edit only the persisted motion field; never write a fallback over an unreadable style. */
+    public static void saveMotion(Path directory, boolean followsSystem) throws IOException {
+        Path file = directory.resolve(FILE);
         try {
-            Files.write(temporary, json(true).toString().getBytes(StandardCharsets.UTF_8));
+            JSONObject stored;
+            try {
+                stored = readDocument(file);
+            } catch (NoSuchFileException missing) {
+                // A failed read of a dangling link is not permission to replace that link.
+                if (!Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) throw missing;
+                if (followsSystem == DEFAULT.motion()) return;
+                stored = DEFAULT.withColors(CustomAppearance.readExisting(directory)).json(true);
+            }
+            if (decodeStored(stored).motion() == followsSystem) return;
+            stored.put("motion", followsSystem);
+            write(file, stored.toString());
+        } catch (JSONException | IllegalArgumentException invalid) {
+            throw new IOException("无法读取已有外观设置。", invalid);
+        }
+    }
+
+    private static JSONObject readDocument(Path path) throws IOException, JSONException {
+        String source = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Files.readAllBytes(path))).toString();
+        if (source.indexOf(0) >= 0) throw new JSONException("外观设置包含无效字符。");
+        var input = new JSONTokener(source);
+        if (!(input.nextValue() instanceof JSONObject object) || input.nextClean() != 0) {
+            throw new JSONException("外观设置需要一个完整的 JSON 对象。");
+        }
+        return object;
+    }
+
+    private static InterfaceStyle decodeStored(JSONObject stored) throws JSONException {
+        // Ignore forward-compatible storage-only fields. Keep proposal decoding strict,
+        // and retain the original document (including extensions) when saving motion.
+        var fields = parameters(true).getJSONObject("properties");
+        var known = storedFields(stored, fields);
+        if (known.has("colors")) {
+            var colors = known.getJSONObject("colors");
+            var supported = storedFields(colors, fields.getJSONObject("colors").getJSONObject("properties"));
+            if (supported.length() == 0 && colors.length() > 0) known.remove("colors");
+            else known.put("colors", supported);
+        }
+        return decode(known, DEFAULT, PaperColors.LIGHT, true);
+    }
+
+    private static JSONObject storedFields(JSONObject stored, JSONObject fields) throws JSONException {
+        var known = new JSONObject();
+        var keys = stored.keys();
+        while (keys.hasNext()) {
+            var key = keys.next();
+            String refusal = forbidden(key);
+            if (refusal != null) throw new IllegalArgumentException(refusal);
+            if (fields.has(key)) known.put(key, stored.get(key));
+        }
+        return known;
+    }
+
+    public void save(Path directory) throws IOException {
+        try {
+            write(directory.resolve(FILE), json(true).toString());
+        } catch (JSONException invalid) {
+            throw new IOException("无法保存外观。", invalid);
+        }
+    }
+
+    private static void write(Path destination, String json) throws IOException {
+        var temporary = Files.createTempFile(destination.getParent(), "interface-style-", ".tmp");
+        try {
+            Files.write(temporary, json.getBytes(StandardCharsets.UTF_8));
             try {
                 Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (AtomicMoveNotSupportedException unavailable) {
                 Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING);
             }
-        } catch (JSONException invalid) {
-            throw new IOException("无法保存外观。", invalid);
         } finally {
             Files.deleteIfExists(temporary);
         }

@@ -6,6 +6,7 @@ mod desktop;
 mod edit;
 mod events;
 mod input;
+mod motion;
 mod render;
 mod settings;
 mod sheets;
@@ -168,6 +169,7 @@ struct App {
     focus_window: bool,
     theme: Theme,
     motion: bool,
+    detail_arrival: motion::Arrival,
     card_rows: Vec<CardRow>,
     countdown: String,
     errors: u8,
@@ -276,6 +278,7 @@ impl App {
             focus_window: false,
             theme,
             motion,
+            detail_arrival: motion::Arrival::default(),
             card_rows: vec![],
             countdown: String::new(),
             errors: 0,

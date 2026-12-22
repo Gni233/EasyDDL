@@ -2,6 +2,8 @@
     const token = '__EASYDDL_DRAFT_TOKEN__';
     if (!document.body || window.__easyDdlAssignmentDraft === token) return;
     window.__easyDdlAssignmentDraft = token;
+    // This asset is shared. The desktop host keeps its current presentation.
+    const androidLayout = '__EASYDDL_DRAFT_APPEARANCE__' === 'android';
 
     const actions = 'button, a, input[type=submit], input[type=button], [role=button], [onclick]';
     const saveLabels = new Set(['暂时保存', '临时保存', '暂存', '提交', '提交作业']);
@@ -10,6 +12,7 @@
     const formalStatus = '.submit-status, .submitStatus, [data-submission-status]';
     const feedbackFields = '[role=alert], [role=status], .layui-layer-content, .toast, .toast-message, .alert, .ui-dialog-content, ' + formalStatus;
     const attachmentButton = '.edui-for-attachment, .edui-for-insertfile';
+    const missingAttachmentNote = '移除无法读取的附件后可重新选择。';
     const question = '.questionLi, .question, [data-question-id]';
     const answers = 'textarea[name^=answer i], textarea[id^=answer i], textarea.answer, textarea[data-answer-editor]';
     const drafts = new Map();
@@ -178,18 +181,20 @@
                     draft.restored = true;
                     draft.restore.hidden = true;
                 }
+                showLocalEditorStatus(draft);
                 for (const [url, name] of edit.files || []) {
                     try { draft.files.push(await localFile(url, name)); }
                     catch { draft.missing.set(url, name); }
                 }
                 draft.loadingFiles = false;
-                draft.note.textContent = draft.missing.size ? '移除无法读取的附件后可重新选择。' : '';
+                draft.note.textContent = draft.missing.size ? missingAttachmentNote : '';
                 showFiles(draft);
                 backup(draft);
             };
             if (saved && (changed(draft) || draft.baseline !== edit.baseline && draft.baseline !== edit.text)) {
                 draft.restore.hidden = false;
                 draft.restore.onclick = apply;
+                showLocalEditorStatus(draft);
             } else await apply();
         }
     }
@@ -300,7 +305,7 @@
             draft.restore.hidden = true;
             draft.files = files;
             draft.missing = new Map(value.missing);
-            draft.note.textContent = draft.missing.size ? '移除无法读取的附件后可重新选择。' : '';
+            draft.note.textContent = draft.missing.size ? missingAttachmentNote : '';
             showFiles(draft);
             return true;
         }});
@@ -365,6 +370,34 @@
         backup(draft);
     }
 
+    function showLocalEditorStatus(draft) {
+        if (!androidLayout) return;
+        // This is a presentation of editor state, not a claim that backup or submission succeeded.
+        const state = draft.loadingFiles ? '正在读取草稿附件…'
+            : !draft.restore.hidden ? '有可恢复的本机草稿'
+            : draft.restored || draft.input.value !== draft.baseline || draft.files.length || draft.missing.size
+                ? '本机草稿 · 未确认提交'
+                : draft.baseline ? '平台原有答案 · 未修改' : '尚未填写';
+        if (draft.editorState.textContent !== state) draft.editorState.textContent = state;
+        const available = draft.files.length;
+        const missing = draft.missing.size;
+        const counters = (available ? available + ' 个待加入' : '暂无待加入附件')
+            + (missing ? ' · ' + missing + ' 个需重新选择' : '');
+        if (draft.attachmentState.textContent !== counters) draft.attachmentState.textContent = counters;
+    }
+
+    function refreshAttachmentsAfterRemoval(draft, control, index) {
+        // Only move focus if this Android editor removed its currently focused control.
+        const moveFocus = androidLayout && draft.shadow.activeElement === control;
+        showFiles(draft);
+        if (moveFocus) {
+            const targetRow = draft.list.children[Math.min(index, draft.list.children.length - 1)];
+            const target = targetRow?.lastElementChild || draft.addAttachment;
+            target.focus({preventScroll: true});
+        }
+        backup(draft);
+    }
+
     function showFiles(draft) {
         draft.list.textContent = '';
         for (const file of draft.files) {
@@ -376,9 +409,9 @@
             remove.textContent = '移除';
             remove.setAttribute('aria-label', '移除 ' + file.name);
             remove.addEventListener('click', () => {
+                const index = Array.prototype.indexOf.call(draft.list.children, row);
                 draft.files = draft.files.filter(value => value !== file);
-                showFiles(draft);
-                backup(draft);
+                refreshAttachmentsAfterRemoval(draft, remove, index);
             });
             row.append(name, remove);
             draft.list.append(row);
@@ -387,17 +420,22 @@
             const row = document.createElement('li');
             const label = document.createElement('span');
             label.textContent = name + ' · 需重新选择';
+            if (androidLayout) row.dataset.unavailable = '';
             const remove = document.createElement('button');
             remove.type = 'button';
             remove.textContent = '移除';
             remove.addEventListener('click', () => {
+                const index = Array.prototype.indexOf.call(draft.list.children, row);
                 draft.missing.delete(ref);
-                showFiles(draft);
-                backup(draft);
+                if (androidLayout && !draft.missing.size && draft.note.textContent === missingAttachmentNote) {
+                    draft.note.textContent = '';
+                }
+                refreshAttachmentsAfterRemoval(draft, remove, index);
             });
             row.append(label, remove);
             draft.list.append(row);
         }
+        showLocalEditorStatus(draft);
         report();
     }
 
@@ -425,26 +463,58 @@
               li span { overflow-wrap:anywhere; }
               small:empty { display:none; }
               small { display:block; padding-top:7px; color:color-mix(in srgb, CanvasText 75%, Canvas); }
+              ${androidLayout ? `
+                :host { min-inline-size:0; max-inline-size:100%; font-size:1rem; line-height:1.45; }
+                section { margin-block:.875rem; padding:.75rem; }
+                h2, h3 { margin:0; font-size:1em; font-weight:600; line-height:1.3; }
+                .state { margin:.2rem 0 0; font-size:.82em; overflow-wrap:anywhere;
+                         color:color-mix(in srgb, CanvasText 74%, Canvas); }
+                textarea { min-block-size:8rem; margin:.6rem 0 .8rem; padding:.5rem; font-size:max(1rem,16px);
+                           border:1px solid color-mix(in srgb, CanvasText 23%, Canvas); border-radius:8px; }
+                textarea:focus-visible, button:focus-visible { outline:2px solid Highlight; outline-offset:2px; }
+                .attachment-area { border-block-start:1px solid color-mix(in srgb, CanvasText 18%, Canvas); padding-block-start:.65rem; }
+                .editor-actions { display:flex; flex-wrap:wrap; gap:.38rem; margin-block:.45rem; min-inline-size:0; }
+                button { box-sizing:border-box; max-inline-size:100%; min-block-size:48px;
+                         white-space:normal; overflow-wrap:anywhere; line-height:1.25; }
+                [hidden] { display:none !important; }
+                li { display:grid; grid-template-columns:minmax(0, 1fr) minmax(48px, auto);
+                     align-items:center; gap:.5rem; padding-block:.25rem;
+                     border-block-start:1px solid color-mix(in srgb, CanvasText 14%, Canvas); }
+                li span { min-inline-size:0; }
+                li[data-unavailable] span { font-weight:600; }
+                small { font-size:.82em; overflow-wrap:anywhere; }
+                .review { margin:.55rem 0 0; }
+              ` : ''}
               @media (pointer:coarse) {
-                textarea { font-size:16px; resize:none; }
-                button { min-height:44px; padding-inline:14px; }
+                textarea { font-size:${androidLayout ? 'max(1rem,16px)' : '16px'}; resize:none; }
+                button { min-height:${androidLayout ? '48px' : '44px'}; padding-inline:14px; }
               }
             </style>
             <section>
-              <textarea aria-label="作答" placeholder="输入答案或拖入附件" spellcheck="false"></textarea>
-              <button type="button">附件</button><button type="button" hidden data-restore>恢复本机草稿</button><input type="file" multiple hidden>
-              <ul aria-label="待添加附件"></ul><small role="status"></small>
+              ${androidLayout ? '<h2>作答草稿</h2><p class="state" data-editor-state role="status"></p>' : ''}
+              <textarea aria-label="作答"${androidLayout ? ' aria-describedby="review-note"' : ''}
+                        placeholder="输入答案或拖入附件" spellcheck="false"></textarea>
+              ${androidLayout ? '<div class="attachment-area"><h3>附件</h3><p class="state" data-attachment-state role="status"></p><div class="editor-actions">' : ''}
+              <button type="button">${androidLayout ? '添加附件' : '附件'}</button><button type="button" hidden data-restore>恢复本机草稿</button><input type="file" multiple hidden>
+              ${androidLayout ? '</div>' : ''}
+              <ul aria-label="待添加附件"></ul>
+              ${androidLayout ? '<p id="review-note" class="state review">提交前核对答案和附件，再使用课程平台的提交按钮。以平台确认的结果为准。</p>' : ''}
+              <small role="status"></small>
+              ${androidLayout ? '</div>' : ''}
             </section>`;
         const section = shadow.querySelector('section');
         const input = shadow.querySelector('textarea');
         const picker = shadow.querySelector('input');
-        const draft = {original, editor, container, baseline, markup: editor ? body.innerHTML : null, input, files: [],
+        const addAttachment = shadow.querySelector('button');
+        const draft = {original, editor, container, shadow, addAttachment, baseline, markup: editor ? body.innerHTML : null, input, files: [],
             restore: shadow.querySelector('[data-restore]'), missing: new Map(), uploaded: new Map(),
-            list: shadow.querySelector('ul'), note: shadow.querySelector('small')};
+            list: shadow.querySelector('ul'), note: shadow.querySelector('small'),
+            editorState: shadow.querySelector('[data-editor-state]'), attachmentState: shadow.querySelector('[data-attachment-state]')};
         input.value = baseline;
+        showLocalEditorStatus(draft);
         input.addEventListener('focus', () => { lastFocused = draft; });
-        input.addEventListener('input', () => { report(); backup(draft); });
-        shadow.querySelector('button').addEventListener('click', event => {
+        input.addEventListener('input', () => { showLocalEditorStatus(draft); report(); backup(draft); });
+        addAttachment.addEventListener('click', event => {
             const slot = slotFor(draft);
             if (localPort && slot) {
                 if (event.isTrusted) localMessage({pick: slot});

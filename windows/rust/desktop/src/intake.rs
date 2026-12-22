@@ -7,6 +7,31 @@ use easyddl_engine::Thread;
 use easyddl_markdown::Document;
 use std::collections::HashMap;
 
+fn context_position(b: Rect, bar: Rect, ideal: f32, slot: &mut f32) -> Rect {
+    let room = bar.x - b.x - 34.;
+    if room >= ideal.max(160.) {
+        return rect(b.x + 22., bar.y, ideal.min(room), 35.);
+    }
+    let row = rect(b.x + 22., b.y + *slot, ideal.min(b.w - 44.), 34.);
+    *slot += 44.;
+    row
+}
+
+fn reply_status(user: bool, kind: ReplyKind) -> Option<&'static str> {
+    if user {
+        return None;
+    }
+    match kind {
+        ReplyKind::Answer => None,
+        ReplyKind::Preview => Some("预览结果"),
+        ReplyKind::Choice => Some("需要选择"),
+        ReplyKind::Working => Some("等待完成"),
+        ReplyKind::Applied => Some("已处理"),
+        ReplyKind::Cancelled => Some("已取消"),
+        ReplyKind::Error => Some("未能完成"),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Intake {
     pub(crate) thread: Option<Thread>,
@@ -76,8 +101,7 @@ impl Intake {
             20.,
         );
         let context = self.context();
-        let slot = if b.h < 520. { 58. } else { 64. };
-        let inner_top = b.y + slot;
+        let mut slot = if b.h < 520. { 58. } else { 64. };
         if let Context::Item(id) | Context::Deadline(id) = context {
             let title = book
                 .item(id)
@@ -88,9 +112,9 @@ impl Intake {
                 "当前事项"
             };
             let tw = s.text_width(title, 14., 500) + 122.;
-            let width = tw.min(b.w - 221.);
+            let context = context_position(b, bar, tw, &mut slot);
             s.action(
-                rect(b.x + 22., bar.y, width, 35.),
+                context,
                 Act::Compose(Compose::ContextOff),
                 &format!("{label} · {title}"),
                 Tone::On,
@@ -100,6 +124,7 @@ impl Intake {
         let Some(thread) = self.thread.as_ref() else {
             return;
         };
+        let inner_top = b.y + slot;
         let empty = thread.messages.is_empty();
         let line = s.sz(22.);
         let text_height = if self.text.len() <= 2400 {
@@ -122,15 +147,27 @@ impl Intake {
             } else {
                 "想对这件事做什么？"
             };
-            let header_top = (input.y - 79.).max(b.y + 49.);
-            s.label(
-                rect(left, header_top, width, 43.),
-                heading,
-                25.,
-                650,
-                p.ink,
-                Align::Center,
-            );
+            let header_top = (input.y - 79.).max(inner_top - 9.);
+            if input.y - header_top >= 45. {
+                s.label(
+                    rect(left, header_top, width, 43.),
+                    heading,
+                    25.,
+                    650,
+                    p.ink,
+                    Align::Center,
+                );
+            }
+            if input.y - header_top >= 70. {
+                s.label(
+                    rect(left, header_top + 43., width, 22.),
+                    "可先粘贴通知或链接，检查预览后再确认。",
+                    13.,
+                    450,
+                    p.muted,
+                    Align::Center,
+                );
+            }
             let available = b.bottom() - 85. - input.bottom();
             if available > 37. && !thread.examples.is_empty() {
                 let buttons = thread
@@ -298,7 +335,12 @@ impl Intake {
         } else {
             Icon::ArrowRight
         };
-        let w = s.button_width(title, Some(icon)) + 5.;
+        // Keep the trailing action at the same size when its state changes.
+        let w = ["处理", "发送", "处理中"]
+            .iter()
+            .map(|label| s.button_width(label, Some(Icon::Time)))
+            .fold(0., f32::max)
+            + 5.;
         s.action(
             rect(input.right() - w - 11., footer, w, 35.),
             Act::Compose(Compose::Send),
@@ -330,6 +372,10 @@ fn bubble(
     if msg.text.len() > 2400 || msg.text.contains('|') || msg.appearance.is_some() {
         intrinsic = max_w;
     }
+    let status = reply_status(user, msg.kind);
+    if let Some(status) = status {
+        intrinsic = intrinsic.max(s.text_width(status, 13., 650));
+    }
     let width = (intrinsic + inset * 2. + if user { 3. } else { 18. })
         .min(max_w)
         .max(80.);
@@ -341,13 +387,18 @@ fn bubble(
             |d| d.height(s.c, s.theme, text_w),
         )
         .max(s.sz(22.));
+    let status_height = if status.is_some() {
+        s.sz(21.) + 5.
+    } else {
+        0.
+    };
     let area = rect(
         x,
         b.y,
         width,
-        height + 24. + if msg.appearance.is_some() { 148. } else { 0. },
+        height + 24. + status_height + if msg.appearance.is_some() { 148. } else { 0. },
     );
-    let body = rect(x + inset, b.y + 12., text_w, height);
+    let body = rect(x + inset, b.y + 12. + status_height, text_w, height);
     let r = s.rad(17.);
     if s.visible(area) {
         s.c.fill(area, r, if user { p.selected } else { p.surface });
@@ -362,6 +413,18 @@ fn bubble(
                 },
                 1.,
             );
+        }
+        if let Some(status) = status {
+            let label = rect(body.x, area.y + 10., body.w, status_height);
+            s.label(
+                label,
+                status,
+                13.,
+                650,
+                if msg.kind == ReplyKind::Error { p.urgent_text } else { p.ink },
+                Align::Left,
+            );
+            s.accessible(label, status);
         }
         if let Some(doc) = doc {
             let regions = doc.draw(s.c, s.theme, body, s.viewport());
@@ -446,6 +509,7 @@ fn bubble(
         let buttons = msg.buttons.iter().enumerate().map(|(index, btn)| {
             let tone = match btn.kind {
                 ButtonKind::Confirm | ButtonKind::Continue => Tone::Primary,
+                ButtonKind::Retry if msg.kind == ReplyKind::Error => Tone::Primary,
                 ButtonKind::Navigate
                     if index == 0 && msg.kind == easyddl_intake::ReplyKind::Applied =>
                 {
@@ -463,4 +527,36 @@ fn bubble(
         y = button_flow(s, rect(b.x, y + 9., b.w, 0.), buttons, 7., 35.);
     }
     y + 17.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_context_moves_below_the_primary_toolbar() {
+        let root = rect(0., 0., 380., 630.);
+        let bar = rect(root.right() - 177., 15., 109., 35.);
+        let mut top = 64.;
+        let context = context_position(root, bar, 292., &mut top);
+        assert!(context.y >= bar.bottom());
+        assert!(context.bottom() <= top);
+        assert_eq!(top, 108.);
+        let wide = rect(0., 0., 640., 630.);
+        let bar = rect(wide.right() - 177., 15., 109., 35.);
+        let mut top = 64.;
+        let context = context_position(wide, bar, 292., &mut top);
+        assert!(context.right() + 12. <= bar.x);
+        assert_eq!(top, 64.);
+    }
+
+    #[test]
+    fn reply_state_is_textual_without_mistaking_an_answer_for_an_import() {
+        assert_eq!(reply_status(false, ReplyKind::Answer), None);
+        assert_eq!(reply_status(false, ReplyKind::Preview), Some("预览结果"));
+        assert_eq!(reply_status(false, ReplyKind::Error), Some("未能完成"));
+        assert_eq!(reply_status(false, ReplyKind::Cancelled), Some("已取消"));
+        assert_eq!(reply_status(false, ReplyKind::Working), Some("等待完成"));
+        assert_eq!(reply_status(true, ReplyKind::Applied), None);
+    }
 }

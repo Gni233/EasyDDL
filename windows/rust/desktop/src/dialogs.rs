@@ -141,6 +141,14 @@ impl Dialog {
         let span = width - 48.;
         let prompt = matches!(self.intent, Intent::Prompt);
         let model = matches!(self.intent, Intent::Model);
+        let review = matches!(self.intent, Intent::Submit(..));
+        let consequence = "确认后发送到课程平台，提交结果以平台回执为准。";
+        let consequence_height = if review {
+            s.c.wrapped(consequence, span, s.sz(13.), 500, s.sz(21.)).h
+        } else {
+            0.
+        };
+        let footer_extra = if review { consequence_height + 16. } else { 0. };
         let editing = self.feedback.as_ref().map(|f| f.screen());
         let sent = editing.as_ref().is_some_and(|scr| scr.delivered);
         let blocked = self.disabled();
@@ -159,6 +167,7 @@ impl Dialog {
                 s.c.wrapped(body, span, s.sz(14.), 400, s.sz(23.)).h + 17.
             };
             (136.
+                + footer_extra
                 + body_h
                 + self
                     .inputs
@@ -194,7 +203,7 @@ impl Dialog {
         s.label(
             rect(x, b.y + 13., span - 34., 36.),
             &self.title,
-            19.,
+            if review { 21. } else { 19. },
             650,
             p.ink,
             Align::Left,
@@ -211,7 +220,12 @@ impl Dialog {
             },
             19.,
         );
-        let pane = rect(b.x + 5., b.y + 58., b.w - 11., b.h - 130.);
+        let pane = rect(
+            b.x + 5.,
+            b.y + 58.,
+            b.w - 11.,
+            (b.h - 130. - footer_extra).max(1.),
+        );
         let origin = s.pane(POPUP, pane);
         let mut y = origin + 2.;
         if !body.is_empty() {
@@ -307,6 +321,20 @@ impl Dialog {
         }
         s.end_pane(y - origin);
         let y = b.bottom() - 54.;
+        if review {
+            // Keep the consequence visible above the buttons while the
+            // answer and attachment preview scroll independently.
+            let note_y = y - consequence_height - 9.;
+            s.divider(rect(x, note_y - 9., span, 1.));
+            s.paragraph(
+                rect(x, note_y, span, 0.),
+                consequence,
+                13.,
+                500,
+                21.,
+                p.body,
+            );
+        }
         let label = if sent {
             "完成"
         } else if blocked {

@@ -20,6 +20,15 @@ impl App {
         use shell::Event as E;
         match event {
             E::Activate => self.restore(),
+            E::CardSettings => {
+                self.restore();
+                // Don't dismiss a pending edit, leave confirmation or first-run gate.
+                if !self.guarded() && self.dialog.is_none() && self.menu.is_none() {
+                    self.open_settings(Section::General)?;
+                    self.settings.reading_options = false;
+                    self.input.scroll(PREFERENCES).top();
+                }
+            }
             E::Exit => self.request(Next::Quit)?,
             E::Tick => {
                 self.send(Command::Wake);
@@ -188,6 +197,9 @@ impl App {
         let dark = !self.offline && os::system_uses_dark_apps();
         self.theme = Theme::try_read(&self.dir, dark)?;
         self.motion = self.offline || os::animations_enabled();
+        if !self.motion {
+            self.detail_arrival.clear();
+        }
         let p = self.theme.palette;
         os::style_caption(self.window.hwnd(), p.dark(), p.paper, p.ink);
         self.chat(Chat::Theme(dark));

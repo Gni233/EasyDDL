@@ -46,6 +46,8 @@ public final class NotificationCapture extends NotificationListenerService {
     private static volatile NotificationCapture connected;
     private static NotificationReplay.NamedRequest namedRecovery;
     private final ScheduledExecutorService writer = Executors.newSingleThreadScheduledExecutor();
+    private final RetainedNotificationRetry<Intake.Source> activeRetry = new RetainedNotificationRetry<>(
+            task -> writer.schedule(task, 1, TimeUnit.SECONDS), this::retryActive);
 
     private record Payload(Intake.Source source, String origin, String group, String text, long at,
                            CourseChatGroups.Observation conversation, boolean approvalEnvelope) {}
@@ -54,6 +56,7 @@ public final class NotificationCapture extends NotificationListenerService {
         super.onListenerConnected();
         synchronized (CONNECTION) {
             if (writer.isShutdown()) return;
+            if (connected != this) activeRetry.reset();
             connected = this;
             if (namedRecovery == null || namedRecovery.remaining(System.currentTimeMillis()) == 0) enqueue(this::captureAllActive);
         }
@@ -290,7 +293,11 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     private Map<Intake.Source, String> replay(Map<Intake.Source, String> scopes, int limit) {
-        if (scopes.isEmpty() || connected != this || !new Preferences(this).capturing()) return Map.of();
+        return replay(scopes, limit, () -> connected == this);
+    }
+
+    private Map<Intake.Source, String> replay(Map<Intake.Source, String> scopes, int limit, BooleanSupplier attached) {
+        if (scopes.isEmpty() || !attached.getAsBoolean() || !new Preferences(this).capturing()) return Map.of();
         StatusBarNotification[] active;
         RankingMap ranking = null;
         try {
@@ -302,7 +309,7 @@ public final class NotificationCapture extends NotificationListenerService {
             try { ranking = getCurrentRanking(); }
             catch (RuntimeException unavailable) { /* The available notification bodies can still be read. */ }
         }
-        try { return replayRetained(this, scopes, active, ranking, () -> connected == this, limit); }
+        try { return replayRetained(this, scopes, active, ranking, attached, limit); }
         catch (RuntimeException unavailable) {
             Log.w("EasyDdl", "Could not recheck retained notifications.");
             return Map.of();
@@ -398,18 +405,22 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     private void captureActive(List<Intake.Source> sources) {
+        long connection = activeRetry.connection();
+        BooleanSupplier attached = () -> connected == this && activeRetry.current(connection);
+        if (!attached.getAsBoolean()) return;
         var rule = new Preferences(this).rule();
         var scopes = new EnumMap<Intake.Source, String>(Intake.Source.class);
         for (var source : sources) {
             String scope = NotificationReplay.scope(rule, source);
             if (!scope.isEmpty()) scopes.put(source, scope);
         }
-        var empty = replay(scopes, ALL_RETAINED);
-        if (!empty.isEmpty()) {
-            // The system can populate individual apps' active notifications just after binding the listener.
-            try { writer.schedule(() -> replay(empty, ALL_RETAINED), 1, TimeUnit.SECONDS); }
-            catch (RejectedExecutionException disconnected) { /* The next connection reads the current rules. */ }
-        }
+        var empty = replay(scopes, ALL_RETAINED, attached);
+        // Android may populate individual apps' active notifications shortly after binding.
+        activeRetry.update(connection, sources, empty);
+    }
+
+    private void retryActive(long connection, Map<Intake.Source, String> scopes) {
+        replay(scopes, ALL_RETAINED, () -> connected == this && activeRetry.current(connection));
     }
 
     private void captureAllActive() {
@@ -652,6 +663,7 @@ public final class NotificationCapture extends NotificationListenerService {
         synchronized (CONNECTION) {
             if (connected != this) return;
             connected = null;
+            activeRetry.reset();
         }
         InboxStore.changed();
     }

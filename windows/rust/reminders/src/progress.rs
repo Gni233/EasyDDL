@@ -29,7 +29,9 @@ impl Progress {
                 continue;
             };
             if fields.next().is_none() && id > 0 && deadline > now && at > 0 && at < deadline {
-                progress.sent.insert(id, Delivery { deadline, at });
+                // Same-deadline rows can appear out of order after recovery.
+                // An older stage must not make a delivered reminder due again.
+                progress.record(id, deadline, at);
             }
         }
         progress

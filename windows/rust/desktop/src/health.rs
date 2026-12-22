@@ -18,6 +18,25 @@ pub(crate) struct Sources {
 fn key(row: &Row) -> u32 {
     id_of(&row.connection.key)
 }
+fn source_row_columns(slot: Rect, status_width: f32) -> (Rect, Rect) {
+    let status_width = status_width.min(slot.w * 0.42);
+    let status = rect(
+        slot.right() - status_width - 12.,
+        slot.cy() - 13.,
+        status_width,
+        26.,
+    );
+    let leading = slot.x + 65.;
+    let name = rect(
+        leading,
+        // Keep the centered title baseline, but leave room for descenders
+        // in mixed Latin/CJK names at the maximum text-size preference.
+        slot.cy() - 25.,
+        (status.x - leading - 12.).max(1.),
+        28.,
+    );
+    (name, status)
+}
 fn color(p: Palette, state: Health) -> u32 {
     match state {
         Health::Healthy => p.green,
@@ -25,6 +44,42 @@ fn color(p: Palette, state: Health) -> u32 {
         Health::Checking => p.accent_text,
         _ => p.muted,
     }
+}
+fn can_check_all(d: &Dashboard) -> bool {
+    !d.checking && d.controls.iter().any(|c| c.enabled && c.action == Action::CheckAll)
+}
+fn needs_course_login(row: &Row) -> bool {
+    let c = &row.connection;
+    c.key == "course:UCAS"
+        && c.configured
+        && c.recent_health == Health::Attention
+        && row
+            .controls
+            .iter()
+            .any(|a| a.enabled && a.action == Action::LoginUcas)
+        && !row
+            .controls
+            .iter()
+            .any(|a| matches!(&a.action, Action::Recheck(source) if source == "UCAS"))
+}
+fn status_label(row: &Row) -> &'static str {
+    let c = &row.connection;
+    if !c.configured {
+        "未接入"
+    } else if needs_course_login(row) {
+        "需要登录"
+    } else {
+        c.recent_health.label()
+    }
+}
+fn primary_source_action(row: &Row) -> Option<usize> {
+    let login = needs_course_login(row);
+    row.controls.iter().position(|a| {
+        a.enabled
+            && (login && a.action == Action::LoginUcas
+                || row.connection.recent_health == Health::Attention
+                    && matches!(&a.action, Action::Recheck(_)))
+    })
 }
 fn short_when(ms: i64) -> String {
     let Some(time) = DateTime::from_timestamp_millis(ms) else {
@@ -80,7 +135,12 @@ impl Sources {
         let x = (b.cx() - width * 0.5).round();
         self.narrow = width < 704.;
         let mut y = b.y + if b.h < 555. { 12. } else { 23. };
-        let Some(d) = &self.view else { return };
+        let Some(d) = &self.view else {
+            let message = rect(x, y, width, 36.);
+            s.label(message, "正在读取来源状态…", 15., 500, p.muted, Align::Left);
+            s.accessible(message, "正在读取来源状态");
+            return;
+        };
         let back = self.history || self.managing || self.narrow && self.detail_open;
         let title = if self.history {
             "更新"
@@ -139,16 +199,16 @@ impl Sources {
             } else {
                 "检查全部"
             };
-            let check = s.button_width(text, Some(Icon::CheckAll));
+            let check = s.button_width("检查全部", Some(Icon::CheckAll));
             right -= check;
             s.action(
                 rect(right, y, check, 36.),
                 Act::CheckAll,
                 text,
-                if d.checking {
-                    Tone::Disabled
-                } else {
+                if can_check_all(d) {
                     Tone::Outline
+                } else {
+                    Tone::Disabled
                 },
                 Some(Icon::CheckAll),
             );
@@ -225,7 +285,7 @@ impl Sources {
                 let v = s.control(
                     slot,
                     Act::Source(key(row)),
-                    &format!("{} · {} · {}", c.label, c.recent_health.label(), row.detail),
+                    &format!("{} · {} · {}", c.label, status_label(row), row.detail),
                     Role::ListItem(selected),
                     true,
                 );
@@ -235,10 +295,12 @@ impl Sources {
                 let icon = rect(slot.x + 13., slot.cy() - 19., 38., 38.);
                 s.c.fill(icon, s.rad(11.), if selected { p.surface } else { p.rail });
                 source_icon(s, c, icon);
-                let name = rect(icon.right() + 14., slot.cy() - 23., slot.w - 164., 24.);
-                s.c.text(name, &c.label, s.sz(15.), 600, p.ink, Align::Left);
+                let state = status_label(row);
+                let status_width = s.text_width(state, 12., 550) + 18.;
+                let (name, status) = source_row_columns(slot, status_width);
+                s.c.text(name, &c.label, s.sz(16.), 650, p.ink, Align::Left);
                 s.c.text(
-                    name.shift(0., 24.),
+                    rect(name.x, name.bottom(), name.w, 24.),
                     &if c.last_success_at > 0 {
                         format!("{}  ·  {}", row.category, short_when(c.last_success_at))
                     } else {
@@ -249,10 +311,7 @@ impl Sources {
                     p.muted,
                     Align::Left,
                 );
-                let state = c.recent_health.label();
                 let fg = color(p, c.recent_health);
-                let sw = s.text_width(state, 12., 550) + 18.;
-                let status = rect(slot.right() - sw - 12., slot.cy() - 13., sw, 26.);
                 s.c.fade(status, 10., fg, 0.09);
                 s.c.text(status, state, s.sz(12.), 550, fg, Align::Center);
                 s.focus_ring(slot, v, 11.);
@@ -387,22 +446,35 @@ fn summary(s: &mut Ui<'_>, b: Rect, data: &Snapshot) {
         );
     }
 }
-fn controls(s: &mut Ui<'_>, b: Rect, id: u32, entries: &[Control]) -> f32 {
+fn controls(
+    s: &mut Ui<'_>,
+    b: Rect,
+    id: u32,
+    entries: &[Control],
+    primary: Option<usize>,
+) -> f32 {
     button_flow(
         s,
         b,
-        entries.iter().enumerate().map(|(i, c)| {
-            let action = Act::SourceAction(id, i, control_key(c));
-            (
-                action,
-                c.label.clone(),
-                if !c.enabled {
-                    Tone::Disabled
-                } else {
-                    Tone::Outline
-                },
-            )
-        }),
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| id != 0 || c.action != Action::CheckAll)
+            .map(|(i, c)| {
+                // This index still addresses the original Dashboard control.
+                let action = Act::SourceAction(id, i, control_key(c));
+                (
+                    action,
+                    c.label.clone(),
+                    if !c.enabled {
+                        Tone::Disabled
+                    } else if primary == Some(i) {
+                        Tone::Primary
+                    } else {
+                        Tone::Outline
+                    },
+                )
+            }),
         8.,
         35.,
     )
@@ -419,7 +491,7 @@ fn setup(s: &mut Ui<'_>, b: Rect, d: &Dashboard) {
         y += 32.;
         y += s.paragraph(rect(x, y, w, 1.), &d.notifications, 14., 400, 23., p.muted) + 16.;
     }
-    y = controls(s, rect(x, y, w, 1.), 0, &d.controls) + 18.;
+    y = controls(s, rect(x, y, w, 1.), 0, &d.controls, None) + 18.;
     for row in &d.rows {
         s.divider(rect(x, y, w, 1.));
         y += 13.;
@@ -433,7 +505,7 @@ fn setup(s: &mut Ui<'_>, b: Rect, d: &Dashboard) {
         );
         y += 32.;
         y += s.paragraph(rect(x, y, w, 0.), &row.detail, 13., 400, 21., p.muted) + 13.;
-        y = controls(s, rect(x, y, w, 1.), key(row), &row.controls) + 17.;
+        y = controls(s, rect(x, y, w, 1.), key(row), &row.controls, primary_source_action(row)) + 17.;
     }
     s.end_pane(y - start + tail(s, b));
 }
@@ -467,34 +539,39 @@ fn connection(s: &mut Ui<'_>, b: Rect, row: &Row, stats: Option<&Snapshot>) {
     y += 61.;
     let state = c.recent_health;
     let color = color(p, state);
-    s.c.fade(rect(x, y, w, 35.), s.rad(9.), color, 0.08);
-    s.c.dot(x + 13., y + 17.5, 3.5, color);
-    s.label(
-        rect(x + 24., y, 78., 35.),
-        state.label(),
-        13.,
-        600,
-        color,
-        Align::Left,
-    );
+    let label = status_label(row);
     let success = if c.last_success_at > 0 {
-        short_when(c.last_success_at)
+        format!("上次成功：{}", short_when(c.last_success_at))
     } else {
-        "尚无成功检查".into()
+        "尚无成功记录".into()
     };
-    s.label(
-        rect(x + 89., y, w - 100., 35.),
+    let label_width = s.text_width(label, 13., 600);
+    let inline = label_width + s.text_width(&success, 12., 450) + 50. <= w;
+    let height = if inline { 35. } else { 55. };
+    s.c.fade(rect(x, y, w, height), s.rad(9.), color, 0.08);
+    s.c.dot(x + 13., y + 17.5, 3.5, color);
+    let status = rect(x + 24., y, (w - 35.).min(label_width + 2.), 35.);
+    // Paint both parts, but expose one text node so the status isn't read twice.
+    s.c.text(status, label, s.sz(13.), 600, color, Align::Left);
+    let timestamp = if inline {
+        rect(status.right() + 10., y, (x + w - status.right() - 21.).max(1.), 35.)
+    } else {
+        rect(x + 24., y + 28., (w - 35.).max(1.), 22.)
+    };
+    s.c.text(
+        timestamp,
         &success,
-        12.,
+        s.sz(12.),
         450,
         p.muted,
-        Align::Right,
+        if inline { Align::Right } else { Align::Left },
     );
-    y += 46.;
+    s.accessible(rect(x, y, w, height), &format!("{label}，{success}"));
+    y += height + 11.;
     if !row.detail.is_empty() {
         y += s.paragraph(rect(x, y, w, 1.), &row.detail, 13., 400, 21., p.body) + 12.;
     }
-    y = controls(s, rect(x, y, w, 1.), key(row), &row.controls) + 17.;
+    y = controls(s, rect(x, y, w, 1.), key(row), &row.controls, primary_source_action(row)) + 17.;
     if let Some(source) = stats.and_then(|data| data.sources.get(&c.key)) {
         s.divider(rect(x, y, w, 1.));
         y += 18.;
@@ -570,4 +647,83 @@ fn connection(s: &mut Ui<'_>, b: Rect, row: &Row, stats: Option<&Snapshot>) {
         ) + 12.;
     }
     s.end_pane(y - start + tail(s, b));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn control(action: Action, enabled: bool) -> Control {
+        Control { label: String::new(), enabled, action }
+    }
+
+    #[test]
+    fn source_title_uses_the_available_width_without_hitting_status() {
+        let slot = rect(10., 0., 300., 72.);
+        let (normal, normal_badge) = source_row_columns(slot, 42.);
+        let (attention, attention_badge) = source_row_columns(slot, 62.);
+        assert_eq!(normal.w, 169.);
+        assert_eq!(attention.w, 149.);
+        assert_eq!(normal.right() + 12., normal_badge.x);
+        assert_eq!(attention.right() + 12., attention_badge.x);
+        assert_eq!(normal_badge.right(), attention_badge.right());
+        // Lowest spacing (75%) with both ends of the supported text scale.
+        for text_scale in [0.90, 1.20] {
+            let h = 49. * text_scale + (23_f32 * 0.75).round();
+            let slot = rect(10., 0., 350., h);
+            let (title, badge) = source_row_columns(slot, 76.);
+            assert_eq!(title.h, 28.);
+            assert!((title.cy() - slot.cy() + 11.).abs() < 0.01);
+            assert!(title.y >= slot.y);
+            assert!(title.bottom() + 24. <= slot.bottom());
+            assert!(title.w >= 185. && badge.w == 76.);
+        }
+    }
+
+    #[test]
+    fn header_respects_check_capability_even_when_not_busy() {
+        let mut view = Dashboard {
+            rows: vec![],
+            statistics: None,
+            summary: String::new(),
+            notifications: String::new(),
+            notification_ready: false,
+            checking: false,
+            controls: vec![control(Action::CheckAll, false)],
+        };
+        assert!(!can_check_all(&view));
+        view.controls[0].enabled = true;
+        assert!(can_check_all(&view));
+        view.checking = true;
+        assert!(!can_check_all(&view));
+    }
+
+    #[test]
+    fn source_status_distinguishes_setup_login_and_retry_with_cached_success() {
+        let mut row = Row {
+            connection: Connection { key: "course:UCAS".into(), ..Default::default() },
+            category: String::new(),
+            detail: String::new(),
+            next_check: 0,
+            controls: vec![control(Action::LoginUcas, true)],
+        };
+        assert_eq!(status_label(&row), "未接入");
+        row.connection.configured = true;
+        row.connection.recent_health = Health::Attention;
+        row.connection.last_success_at = 123;
+        assert_eq!(status_label(&row), "需要登录");
+        assert_eq!(primary_source_action(&row), Some(0));
+
+        row.controls.push(control(Action::Recheck("UCAS".into()), true));
+        assert_eq!(status_label(&row), "需处理");
+        assert_eq!(primary_source_action(&row), Some(1));
+
+        row.connection.recent_health = Health::Healthy;
+        assert_eq!(status_label(&row), "正常");
+        assert_eq!(primary_source_action(&row), None);
+
+        row.connection.recent_health = Health::Paused;
+        row.controls.truncate(1);
+        assert_eq!(status_label(&row), "已暂停");
+    }
 }

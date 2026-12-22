@@ -2,7 +2,10 @@
 //! font layouts after presenting so idle cards hold no app-side pixel buffers.
 use crate::{
     placement::Point,
-    view::{Action, Hit, Interaction, Layout, Theme, View, EMPTY, HEADER, OPEN, ROW, TITLE},
+    view::{
+        Action, Hit, Interaction, Layout, Theme, View, EMPTY, HEADER, MAIN_LINE, OPEN, ROW,
+        SECOND_LINE, TITLE, time_note,
+    },
 };
 use easyddl_appearance::{blend, metrics::*};
 use easyddl_paint::{Align, Canvas, Rect};
@@ -281,18 +284,27 @@ fn draw(canvas: &Canvas, view: &View, layout: Layout, state: Interaction, contra
         if i > 0 {
             canvas.line(inset, top - 1., bounds.w - inset, top - 1., divider, 0.8);
         }
-        feedback(Action::Summary(i), Rect::new(11., top + 1., 258., 36.));
-        feedback(Action::Submission(i), Rect::new(274., top + 2., 30., 34.));
+        feedback(Action::Summary(i), Rect::new(11., top + 1., 258., ROW as f32 - 3.));
+        feedback(Action::Submission(i), Rect::new(274., top + 2., 30., ROW as f32 - 5.));
         let time_weight = if contrast && row.urgent { 700 } else { 400 };
         let width = (canvas
             .measure(&row.deadline_label, small, time_weight)
             .ceil()
             + 1.)
             .min(139.);
+        let note = time_note(row);
+        let width = if !note.is_empty() {
+            width.max((canvas.measure(note, small, 400).ceil() + 1.).min(139.))
+        } else {
+            width
+        };
         let time_left = 268. - width;
         let (size, weight) = if i == 0 { (lead, weight) } else { (body, 400) };
+        let second = !row.course.is_empty() || !note.is_empty();
+        let first_h = if second { MAIN_LINE } else { ROW as f32 - 2. };
+        let title_width = time_left - inset - 7.;
         canvas.text(
-            Rect::new(inset, top, time_left - inset - 7., 37.),
+            Rect::new(inset, top, title_width, first_h),
             &row.title,
             size,
             weight,
@@ -300,14 +312,34 @@ fn draw(canvas: &Canvas, view: &View, layout: Layout, state: Interaction, contra
             Align::Left,
         );
         canvas.text(
-            Rect::new(time_left, top, width, 37.),
+            Rect::new(time_left, top, width, first_h),
             &row.deadline_label,
             small,
             time_weight,
             if row.urgent { t.urgent } else { t.muted },
             Align::Right,
         );
-        let y = top + 19.;
+        if !row.course.is_empty() {
+            canvas.text(
+                Rect::new(inset, top + MAIN_LINE, title_width, SECOND_LINE),
+                &row.course,
+                small,
+                400,
+                t.muted,
+                Align::Left,
+            );
+        }
+        if !note.is_empty() {
+            canvas.text(
+                Rect::new(time_left, top + MAIN_LINE, width, SECOND_LINE),
+                note,
+                small,
+                400,
+                t.muted,
+                Align::Right,
+            );
+        }
+        let y = top + (ROW as f32 - 2.) * 0.5;
         let color = if state.hover == Hit::Action(Action::Submission(i)) {
             t.ink
         } else {

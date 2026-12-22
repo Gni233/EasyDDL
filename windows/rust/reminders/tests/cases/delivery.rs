@@ -76,6 +76,32 @@ fn java_tsv_is_local_ordered_resilient_and_scoped_by_deadline() {
 }
 
 #[test]
+fn repeated_journal_rows_cannot_reopen_a_delivered_stage() {
+    let mut book = homework();
+    repeated(&mut book);
+    let deadline = local(15, 20, 0);
+    let early = deadline - DAY;
+    let later = deadline - 2 * HOUR;
+    let now = later + 5000;
+    for (a, b) in [(later, early), (early, later)] {
+        let tsv = format!("1\t{deadline}\t{a}\r\n1\t{deadline}\t{b}\n");
+        let journal = Progress::parse(&tsv, now);
+        assert_eq!(journal.through(1, deadline), later);
+        assert!(due(&book, &journal, now).is_empty());
+        assert_eq!(
+            Progress::parse(&journal.encode(now), now).through(1, deadline),
+            later,
+        );
+    }
+
+    let changed = deadline - MINUTE;
+    let tsv = format!("1\t{deadline}\t{later}\n1\t{changed}\t{early}\n");
+    let journal = Progress::parse(&tsv, now);
+    assert_eq!(journal.through(1, deadline), 0);
+    assert_eq!(journal.through(1, changed), early);
+}
+
+#[test]
 fn checked_schedule_uses_latest_missed_then_first_future() {
     const END: i64 = 1_800_000_000_000;
     assert_eq!(at(None, 120), None);

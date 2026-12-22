@@ -7,8 +7,15 @@
     <string name="deadline_widget_single_description">只显示最早到期的作业和截止时间。</string>
     <string name="deadline_widget_list_preset">截止列表</string>
     <string name="deadline_widget_list_description">按截止时间排序，拉高卡片或上下滑动查看更多。</string>
+    <string name="deadline_widget_open_agenda">打开日程</string>
+    <string name="deadline_widget_open_with_countdown">打开日程，%1$s</string>
+    <string name="deadline_widget_empty_open_agenda">暂无待处理作业，打开日程</string>
     <string name="deadline_widget_empty">暂无待处理作业</string>
     <string name="deadline_widget_row_description">%1$s，%2$s 截止</string>
+    <string name="deadline_widget_countdown_description_spoken">%1$s，%2$s，%3$s 截止</string>
+    <string name="deadline_widget_urgent_spoken">即将截止</string>
+    <string name="deadline_widget_detail_pair">%1$s · %2$s</string>
+    <string name="deadline_widget_spoken_with_detail">%1$s，%2$s</string>
     <string name="deadline_widget_setup">添加桌面卡片</string>
     <string name="deadline_widget_view_setup">从桌面添加</string>
     <string name="deadline_widget_recommendation_title">在桌面查看截止时间</string>
@@ -19,15 +26,14 @@
 
     <style name="DeadlineWidgetRow">
         <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">24dp</item>
+        <item name="android:layout_height">48dp</item>
         <item name="android:gravity">center_vertical</item>
         <item name="android:orientation">horizontal</item>
         <item name="android:background">?android:attr/selectableItemBackground</item>
     </style>
     <style name="DeadlineWidgetItemTitle">
-        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_weight">1</item>
         <item name="android:includeFontPadding">false</item>
         <item name="android:ellipsize">end</item>
         <item name="android:maxLines">1</item>
@@ -39,6 +45,8 @@
         <item name="android:layout_width">wrap_content</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:layout_marginStart">8dp</item>
+        <item name="android:maxWidth">74dp</item>
+        <item name="android:ellipsize">start</item>
         <item name="android:includeFontPadding">false</item>
         <item name="android:maxLines">1</item>
         <item name="android:textColor">@color/deadline_widget_muted</item>

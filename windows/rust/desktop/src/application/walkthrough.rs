@@ -383,6 +383,17 @@ fn onboarding_examples_search_conversation_sources_and_settings() {
         a.click(Act::Settings(Section::General));
         a.quiet();
         a.capture("07-settings");
+        a.click(Act::Pref(Pref::ReadingOptions));
+        assert!(a.settings.reading_options);
+        a.click(Act::Pref(Pref::TextScale(120)));
+        assert_eq!(a.theme.style.text, 120);
+        a.click(Act::Pref(Pref::InterfaceMotion));
+        assert!(!a.theme.style.motion);
+        a.click(Act::Pref(Pref::InterfaceMotion));
+        assert!(a.theme.style.motion);
+        a.click(Act::Pref(Pref::TextScale(100)));
+        a.click(Act::Pref(Pref::ReadingOptions));
+        assert!(!a.settings.reading_options);
         for (n, sec) in [
             (8, Section::Assistant),
             (9, Section::Sync),
@@ -666,6 +677,371 @@ fn submission_confirmation_back_navigation_and_local_recovery() {
 }
 
 #[test]
+fn late_task_detail_preserves_modal_input_focus() {
+    let dir = tempfile::tempdir().unwrap();
+    school(dir.path());
+    let path = dir.path().to_owned();
+    gui(move || {
+        let mut a = fixture(&path);
+        a.size(1280., 830.);
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        a.editor_ready(1);
+        a.quiet();
+        // Replay the real Detail event after opening the dialog but before
+        // painting, independent of how fast the writer responds on this host.
+        let work = a.agenda.work.take().unwrap();
+        a.pending_answer = Some(1);
+        a.show(
+            Dialog::new("添加事项", "", Intent::Manual, "确定")
+                .edit(VALUE, Kind::Line, "内容", "", ""),
+        );
+        a.receive(Event::Detail(Box::new(work))).unwrap();
+        assert_eq!(a.pending_answer, None);
+        assert_eq!(a.focus_next, Some((VALUE, false)));
+        a.paint();
+        assert_eq!(a.edits.focused(), Some(VALUE));
+
+        // With no modal, the ordinary delayed answer still requests focus.
+        a.dismiss().unwrap();
+        let work = a.agenda.work.take().unwrap();
+        a.pending_answer = Some(1);
+        a.receive(Event::Detail(Box::new(work))).unwrap();
+        assert_eq!(a.focus_next, Some((answer_field(1), false)));
+    });
+}
+
+#[test]
+fn dashboard_event_preserves_header_check_capability_without_duplicate_action() {
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = fixture(dir.path());
+        a.size(1100., 760.);
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        a.click(Act::Page(Page::Health));
+        a.until("sources overview", |app| app.nav.page == Page::Health);
+        a.act(Act::Manage).unwrap();
+
+        for (enabled, checking, expected) in
+            [(true, false, true), (false, false, false), (true, true, false)]
+        {
+            let mut d = a.sources.view.as_ref().unwrap().clone();
+            d.checking = checking;
+            d.rows.clear();
+            d.statistics = None;
+            d.controls = vec![
+                easyddl_sources::Control {
+                    label: "检查全部".into(),
+                    enabled,
+                    action: Source::CheckAll,
+                },
+                easyddl_sources::Control {
+                    label: "登录国科大在线".into(),
+                    enabled: true,
+                    action: Source::LoginUcas,
+                },
+            ];
+            // Keep the real event and layout order, without sending an actual
+            // source command or opening a sign-in session.
+            a.receive(Event::Dashboard(d)).unwrap();
+            a.paint();
+            let head = a.layout.targets.iter().find(|t| t.action == Act::CheckAll).unwrap();
+            assert_eq!(head.enabled, expected);
+            assert!(!a.layout.targets.iter().any(|t| matches!(t.action, Act::SourceAction(0, 0, _))));
+            let login = a.layout.targets.iter().find_map(|t| match t.action {
+                Act::SourceAction(0, 1, tag) if t.enabled => Some(tag),
+                _ => None,
+            }).expect("following setup action keeps its index");
+            assert_eq!(a.sources.control(0, 1, login), Some(Source::LoginUcas));
+        }
+        a.shutdown();
+    });
+}
+
+#[test]
+fn submit_consequence_remains_above_buttons_while_preview_scrolls() {
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        a.size(1000., 760.);
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        a.editor_ready(1);
+        SCALE.set(Some(1.50));
+        let ratio = 1.50 / a.window.frame().scale;
+        a.size(560. * ratio, 475. * ratio);
+        a.receive(Event::SubmitConfirm {
+            id: 1,
+            revision: 1,
+            preview: "作答和附件预览。\n".repeat(90),
+        })
+        .unwrap();
+        a.paint();
+        let note = |app: &App| {
+            app.layout.elements.iter().find(|e| {
+                e.name.contains("确认后发送到课程平台")
+            }).expect("visible submission consequence").rect
+        };
+        let first = note(&a);
+        let preview = a.layout.area(POPUP).unwrap();
+        assert!(preview.max() > 0.);
+        assert!(preview.rect.bottom() <= first.1 + 0.5);
+        assert!(first.1 + first.3 < a.target(Act::SubmitDialog).unwrap().rect.y);
+        assert!(a.target(Act::Dismiss).is_some());
+
+        a.input.scroll(POPUP).bottom();
+        a.dirty = true;
+        a.paint();
+        assert_eq!(note(&a), first);
+        // Exercise cancellation without sending a real assignment.
+        a.dismiss().unwrap();
+        assert!(a.dialog.is_none());
+        SCALE.set(None);
+        a.shutdown();
+    });
+}
+
+#[test]
+fn settings_sources_and_submit_expose_distinct_keyboard_actions() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_TAB};
+
+    let key = |app: &mut App, key| {
+        app.input_event(frame::Event::Key {
+            key,
+            ctrl: false,
+            shift: false,
+            repeat: false,
+        })
+        .unwrap();
+        app.paint();
+    };
+    let name = |app: &App, action| {
+        let id = app.target(action).expect("available visible action").id;
+        app.layout.elements.iter().find(|element| element.id == id)
+            .expect("accessible action node").name.clone()
+    };
+    gui(move || {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        a.size(1100., 760.);
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        a.editor_ready(1);
+
+        a.act(Act::Settings(Section::General)).unwrap();
+        a.paint();
+        assert_eq!(name(&a, Act::Dismiss), "关闭设置");
+        key(&mut a, VK_TAB);
+        assert_eq!(a.input.focus_id(), Some(a.target(Act::Dismiss).unwrap().id));
+        key(&mut a, VK_ESCAPE);
+        assert!(a.settings.section.is_none());
+
+        a.receive(Event::SubmitConfirm {
+            id: 1,
+            revision: 1,
+            preview: "预览，不发出。".into(),
+        })
+        .unwrap();
+        a.paint();
+        assert_eq!(name(&a, Act::SubmitDialog), "确认提交");
+        assert!(a.layout.elements.iter().any(|e| e.name == "取消"));
+        let confirm = a.target(Act::SubmitDialog).unwrap().id;
+        assert!(a.layout.tab.contains(&Focus::Control(confirm)));
+        assert!(a.target(Act::Work(1, WorkAct::Submit)).is_none());
+        key(&mut a, VK_TAB);
+        assert_ne!(a.input.focus_id(), Some(confirm));
+        key(&mut a, VK_ESCAPE);
+        assert!(a.dialog.is_none());
+
+        a.click(Act::Page(Page::Health));
+        a.until("source page", |app| app.nav.page == Page::Health);
+        a.size(570., 630.);
+        let mut d = a.sources.view.as_ref().unwrap().clone();
+        d.statistics = None;
+        d.rows = vec![easyddl_sources::Row {
+            connection: easyddl_actions::Connection {
+                key: "course:UCAS".into(),
+                label: "国科大在线".into(),
+                configured: true,
+                recent_health: easyddl_actions::Health::Attention,
+                ..Default::default()
+            },
+            category: "课程平台".into(),
+            detail: String::new(),
+            next_check: 0,
+            controls: vec![easyddl_sources::Control {
+                label: "登录国科大在线".into(),
+                enabled: true,
+                action: Source::LoginUcas,
+            }],
+        }];
+        a.receive(Event::Dashboard(d)).unwrap();
+        a.paint();
+        let source = a.layout.targets.iter()
+            .find_map(|t| matches!(t.action, Act::Source(_)).then_some(t.action))
+            .expect("source item in list");
+        a.act(source).unwrap();
+        a.paint();
+        assert_eq!(name(&a, Act::Sources), "返回来源");
+        assert!(a.layout.elements.iter().any(|e| e.name == "登录国科大在线"));
+        assert_eq!(
+            a.layout.elements.iter().filter(|e| e.name == "需要登录，尚无成功记录").count(),
+            1,
+        );
+        assert!(!a.layout.elements.iter().any(|e| {
+            matches!(e.name.as_str(), "需要登录" | "尚无成功记录")
+        }));
+        key(&mut a, VK_ESCAPE);
+        assert!(!a.sources.detail_open);
+        a.shutdown();
+    });
+}
+
+#[test]
+fn source_page_scroll_keys_follow_narrow_detail_and_setup() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_HOME, VK_NEXT};
+
+    let key = |app: &mut App, key| {
+        app.input_event(frame::Event::Key {
+            key,
+            ctrl: false,
+            shift: false,
+            repeat: false,
+        })
+        .unwrap();
+        app.paint();
+    };
+    gui(move || {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        a.click(Act::Page(Page::Health));
+        a.until("sources page", |app| app.nav.page == Page::Health);
+        a.size(568., 630.);
+        let mut d = a.sources.view.as_ref().unwrap().clone();
+        d.statistics = None;
+        d.notification_ready = true;
+        d.notifications = "仅用于离线测试的来源接入说明。\n".repeat(65);
+        d.rows = vec![easyddl_sources::Row {
+            connection: easyddl_actions::Connection {
+                key: "test:keyboard".into(),
+                label: "测试来源".into(),
+                ..Default::default()
+            },
+            category: "测试".into(),
+            detail: "仅用于离线测试的来源检查详情。\n".repeat(65),
+            next_check: 0,
+            controls: vec![],
+        }];
+        a.receive(Event::Dashboard(d)).unwrap();
+        a.paint();
+        let source = a.layout.targets.iter()
+            .find_map(|t| matches!(t.action, Act::Source(_)).then_some(t.action))
+            .expect("source row");
+        a.act(source).unwrap();
+        a.paint();
+        assert!(a.sources.narrow && a.sources.detail_open);
+        assert!(a.layout.area(SOURCES).is_none());
+
+        for manage in [false, true] {
+            if manage {
+                a.act(Act::Manage).unwrap();
+                a.paint();
+            }
+            assert!(a.layout.area(CONNECTION).unwrap().max() > 0.);
+            assert!(a.input.offset(CONNECTION).abs() < 0.01);
+            key(&mut a, VK_NEXT);
+            assert!(a.input.offset(CONNECTION) > 0.);
+            key(&mut a, VK_HOME);
+            assert!(a.input.offset(CONNECTION).abs() < 0.01);
+        }
+        a.shutdown();
+    });
+}
+
+#[test]
+fn rapid_assignment_picks_share_one_unsaved_gate_and_keep_the_latest_destination() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+
+    gui(|| {
+        const DRAFT: &str = "作答草稿，尚未暂存。";
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        a.size(1100., 760.);
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        a.editor_ready(1);
+        a.type_in(answer_field(1), DRAFT);
+        a.until("unsaved answer", |app| {
+            app.agenda.work.as_ref().is_some_and(|work| work.dirty)
+        });
+
+        for cancel in [true, false] {
+            // Don't pump the writer between clicks; all three share one gate.
+            for id in [2, 3, 4] {
+                a.act(Act::Pick(id)).unwrap();
+            }
+            assert_eq!(a.agenda.selected, Some(1));
+            assert_eq!(a.next.and_then(Next::picked_item), Some(4));
+            a.until("single unsaved navigation dialog", |app| {
+                app.dialog.as_ref().is_some_and(|d| matches!(d.intent, Intent::Leave(_)))
+            });
+            assert!(a.queue.is_empty());
+            let tx = a.dialog.as_ref().unwrap().tx;
+            a.act(Act::Pick(5)).unwrap();
+            assert_eq!(a.next.and_then(Next::picked_item), Some(4));
+            assert_eq!(a.dialog.as_ref().unwrap().tx, tx);
+
+            if cancel {
+                a.input_event(frame::Event::Key {
+                    key: VK_ESCAPE,
+                    ctrl: false,
+                    shift: false,
+                    repeat: false,
+                })
+                .unwrap();
+                a.paint();
+                assert!(a.next.is_none() && a.dialog.is_none());
+                assert_eq!(a.agenda.selected, Some(1));
+                assert_eq!(a.agenda.answer, DRAFT);
+                assert!(a.agenda.work.as_ref().is_some_and(|work| work.dirty));
+            } else {
+                a.act(Act::SubmitDialog).unwrap(); // confirms leaving, not course submission
+                a.editor_ready(4);
+                assert!(a.next.is_none() && a.dialog.is_none());
+                assert_eq!(a.agenda.selected, Some(4));
+            }
+        }
+        // Leaving item 1 saved its recoverable draft, not an explicit
+        // "暂存". The app-wide quit confirmation must still protect it.
+        a.request(Next::Quit).unwrap();
+        a.until("unsaved draft still requests explicit quit confirmation", |app| {
+            app.done
+                || app.dialog.as_ref().is_some_and(|d| {
+                    matches!(d.intent, Intent::Leave(Leave::Quit))
+                })
+        });
+        assert!(!a.done && !a.closing, "quit must wait for consent");
+        let confirm_id = a.target(Act::SubmitDialog).unwrap().id;
+        assert!(a.layout.elements.iter().any(|e| e.id == confirm_id && e.name == "退出"));
+        a.click(Act::SubmitDialog);
+        a.until("quit after synthetic consent", |app| app.done);
+    });
+}
+
+#[test]
 fn repeated_read_source_switch_hide_and_resume() {
     gui(|| {
         let dir = tempfile::tempdir().unwrap();
@@ -704,6 +1080,118 @@ fn repeated_read_source_switch_hide_and_resume() {
             a.until("visible", |a| a.window.visible());
             a.editor_ready(id);
         }
+        a.shutdown();
+    });
+}
+
+#[test]
+fn agenda_search_defers_ime_filter_while_resizing_to_high_dpi_narrow_view() {
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        SCALE.set(Some(1.25));
+        let ratio = 1.25 / a.window.frame().scale;
+        a.size(1000. * ratio, 760. * ratio);
+        a.click(Act::Search);
+        let hwnd = a.edits.hwnd(SEARCH) as HWND;
+        assert!(!hwnd.is_null());
+        assert_eq!(a.edits.focused(), Some(SEARCH));
+        assert_eq!(a.agenda.search.as_deref(), Some(""));
+        let initial_ids = a.agenda.ids.clone();
+        assert!(!initial_ids.is_empty());
+
+        // Drive the real EDIT subclass without depending on an installed IME
+        // or simulating the external candidate window.
+        const QUERY: &str = "绝不会匹配的测试词🌊";
+        unsafe {
+            SendMessageW(hwnd, WM_IME_STARTCOMPOSITION, 0, 0);
+        }
+        a.type_in(SEARCH, QUERY);
+        assert!(a.edits.composing());
+        assert_eq!(a.agenda.ids, initial_ids);
+
+        SCALE.set(Some(1.50));
+        let ratio = 1.50 / a.window.frame().scale;
+        a.size(610. * ratio, 630. * ratio);
+        assert!(a.agenda.narrow);
+        assert_eq!(a.edits.hwnd(SEARCH) as HWND, hwnd);
+        assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
+        assert_eq!(a.edits.focused(), Some(SEARCH));
+        assert!(a.edits.composing());
+        assert_eq!(a.agenda.search.as_deref(), Some(""));
+        assert_eq!(a.agenda.ids, initial_ids);
+
+        unsafe {
+            SendMessageW(hwnd, WM_IME_ENDCOMPOSITION, 0, 0);
+        }
+        a.until("committed search filters at 150 percent", |app| {
+            app.agenda.search.as_deref() == Some(QUERY) && app.agenda.ids.is_empty()
+        });
+        assert!(!a.edits.composing());
+        a.click(Act::ClearSearch);
+        assert_eq!(a.agenda.ids, initial_ids);
+        SCALE.set(None);
+        a.shutdown();
+    });
+}
+
+#[test]
+fn deadline_editor_keeps_draft_and_keyboard_controls_across_dpi_reflow() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_TAB};
+
+    gui(|| {
+        const DRAFT: &str = "明晚十点";
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        a.editor_ready(1);
+        let original_deadline = a.agenda.book.item(1).unwrap().local_deadline.clone();
+
+        SCALE.set(Some(1.25));
+        let ratio = 1.25 / a.window.frame().scale;
+        a.size(980. * ratio, 730. * ratio);
+        a.act(Act::Item(1, EditKind::Correct)).unwrap();
+        a.paint();
+        a.type_in(VALUE, DRAFT);
+        let field = a.edits.hwnd(VALUE) as HWND;
+        assert!(!field.is_null());
+        assert_eq!(a.edits.focused(), Some(VALUE));
+
+        SCALE.set(Some(1.50));
+        let ratio = 1.50 / a.window.frame().scale;
+        a.size(565. * ratio, 490. * ratio);
+        assert_eq!(a.edits.hwnd(VALUE) as HWND, field);
+        assert_ne!(unsafe { IsWindowVisible(field) }, 0);
+        assert_eq!(a.edits.focused(), Some(VALUE));
+        assert_eq!(a.dialog.as_ref().unwrap().value(VALUE), DRAFT);
+        let spec = a.layout.edits.iter().find(|edit| edit.id == VALUE).unwrap();
+        assert_eq!(spec.label, "新的截止时间");
+        assert!(spec.clip.2 >= 140. && spec.clip.3 >= 20.);
+        let save = a.target(Act::SubmitDialog).unwrap();
+        assert!(spec.clip.1 + spec.clip.3 <= save.rect.y);
+        assert!(a.layout.elements.iter().any(|e| e.id == save.id && e.name == "保存"));
+
+        unsafe {
+            SendMessageW(field, WM_KEYDOWN, VK_TAB as usize, 1);
+        }
+        a.pump();
+        let cancel = a.input.focus_id().expect("Tab moved to a modal control");
+        assert!(a.layout.elements.iter().any(|e| e.id == cancel && e.name == "取消"));
+        assert!(a.edits.focus(VALUE, false));
+        a.pump();
+        unsafe {
+            SendMessageW(field, WM_KEYDOWN, VK_ESCAPE as usize, 1);
+        }
+        a.until("date editor dismissed without saving", |app| app.dialog.is_none());
+        assert_eq!(a.agenda.book.item(1).unwrap().local_deadline, original_deadline);
+        SCALE.set(None);
         a.shutdown();
     });
 }
@@ -851,6 +1339,298 @@ fn scroll_frame_times() {
             });
             assert_eq!(a.input.wheel_zone(&a.layout, at), Some(AXIS));
         }
+        a.shutdown();
+    });
+}
+
+#[test]
+fn reading_options_remain_reachable_and_preserve_palette_at_wide_and_narrow_dpi() {
+    use easyddl_appearance::{CustomAppearance, DesktopAppearance, InterfaceStyle, Theme};
+
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        DesktopAppearance::Dark.save(dir.path()).unwrap();
+        let colors = CustomAppearance::from(easyddl_appearance::DARK);
+        let initial = InterfaceStyle {
+            colors: Some(colors),
+            text: 107,
+            spacing: 112,
+            width: 660,
+            ..InterfaceStyle::default()
+        };
+        initial.save(dir.path()).unwrap();
+        let mut a = fixture(dir.path());
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+
+        for (w, h, factor, text) in [(980., 760., 1.25, 110), (599., 654., 1.5, 120)] {
+            SCALE.set(Some(factor));
+            let ratio = factor / a.window.frame().scale;
+            a.size(w * ratio, h * ratio);
+            a.click(Act::Settings(Section::General));
+            assert!(!a.settings.reading_options);
+            a.click(Act::Pref(Pref::ReadingOptions));
+            assert!(a.settings.reading_options);
+            let pick = a.target(Act::Pref(Pref::TextScale(text))).unwrap();
+            assert!(pick.rect.w >= 36. && pick.rect.h >= 28., "text preset at {factor}: {:?}", pick.rect);
+            assert!(a.layout.tab.contains(&Focus::Control(pick.id)));
+            a.click(Act::Pref(Pref::TextScale(text)));
+            a.click(Act::Pref(Pref::InterfaceMotion));
+            // A write to the selected field must retain the current palette
+            // and everything that wasn't touched in this test.
+            let changed = Theme::try_read(dir.path(), false).unwrap();
+            assert_eq!(changed.mode, DesktopAppearance::Dark);
+            assert_eq!(changed.style.colors, Some(colors));
+            assert_eq!(changed.style.width, initial.width);
+            assert_eq!(changed.style.spacing, initial.spacing);
+            assert_eq!(changed.style.text, text);
+            assert_ne!(changed.style.motion, factor == 1.25);
+            a.capture(&format!("reading-options-scale-{factor}"));
+            a.click(Act::Dismiss);
+        }
+        SCALE.set(None);
+        a.shutdown();
+    });
+}
+
+#[test]
+fn shortest_settings_client_keeps_motion_switch_keyboard_reachable() {
+    use easyddl_appearance::InterfaceStyle;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_TAB;
+
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        InterfaceStyle { text: 120, ..InterfaceStyle::default() }
+            .save(dir.path())
+            .unwrap();
+        let mut a = fixture(dir.path());
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+
+        // WM_GETMINMAXINFO uses outer physical dimensions. Subtract the
+        // actual HWND nonclient area before converting to logical client size.
+        let hwnd = a.window.hwnd() as HWND;
+        let mut minimum = MINMAXINFO::default();
+        let mut outer = RECT::default();
+        let mut client = RECT::default();
+        unsafe {
+            SendMessageW(hwnd, WM_GETMINMAXINFO, 0, (&mut minimum as *mut MINMAXINFO) as isize);
+            assert_ne!(GetWindowRect(hwnd, &mut outer), 0);
+            assert_ne!(GetClientRect(hwnd, &mut client), 0);
+        }
+        let w = minimum.ptMinTrackSize.x - (outer.right - outer.left - client.right);
+        let h = minimum.ptMinTrackSize.y - (outer.bottom - outer.top - client.bottom);
+        assert!(w > 0 && h > 0);
+        let native = a.window.frame().scale;
+        SCALE.set(Some(1.50));
+        let factor = 1.50 / (native * native);
+        a.size(w as f32 * factor, h as f32 * factor);
+
+        a.act(Act::Settings(Section::General)).unwrap();
+        a.paint();
+        assert!(a.target(Act::Pref(Pref::ReadingOptions)).is_some());
+        a.act(Act::Pref(Pref::ReadingOptions)).unwrap();
+        a.paint();
+        let preset = a.target(Act::Pref(Pref::TextScale(120))).unwrap().id;
+        let switch = a.target(Act::Pref(Pref::InterfaceMotion)).unwrap();
+        let switch_id = switch.id;
+        let pane = a.layout.area(PREFERENCES).unwrap().rect;
+        assert!(switch.rect.h >= 36. - 0.01);
+        assert!(switch.rect.y >= pane.y && switch.rect.bottom() <= pane.bottom());
+        assert!(a.layout.elements.iter().any(|e| {
+            e.id == switch_id
+                && e.name == "使用界面动画"
+                && e.role == Role::Switch(a.theme.style.motion)
+        }));
+
+        a.accessible(easyddl_access::Event::Focus(preset)).unwrap();
+        a.input_event(frame::Event::Key {
+            key: VK_TAB,
+            ctrl: false,
+            shift: false,
+            repeat: false,
+        })
+        .unwrap();
+        a.paint();
+        assert_eq!(a.input.focus_id(), Some(switch_id));
+        a.dismiss().unwrap();
+        SCALE.set(None);
+        a.shutdown();
+    });
+}
+
+#[test]
+fn changing_text_size_does_not_hide_the_selected_system_color_mode() {
+    use easyddl_appearance::{DesktopAppearance, InterfaceStyle, Theme, DARK, LIGHT};
+    use crate::preferences::theme_choice_selected;
+
+    let dir = tempfile::tempdir().unwrap();
+    DesktopAppearance::System.save(dir.path()).unwrap();
+    InterfaceStyle { text: 120, motion: false, ..InterfaceStyle::default() }
+        .save(dir.path())
+        .unwrap();
+    for (system_dark, palette) in [(false, LIGHT), (true, DARK)] {
+        let theme = Theme::try_read(dir.path(), system_dark).unwrap();
+        assert_eq!(theme.palette, palette);
+        assert!(theme_choice_selected(&theme, DesktopAppearance::System));
+        assert!(!theme_choice_selected(&theme, DesktopAppearance::Dark));
+    }
+}
+
+#[test]
+fn tray_card_settings_reopen_without_enabling_card_or_replacing_a_dialog() {
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        assert!(!a.card.enabled());
+        a.window.hide();
+        a.tray_event(shell::Event::CardSettings).unwrap();
+        a.until("card settings from hidden frame", |a| {
+            a.window.visible()
+                && a.settings.section == Some(Section::General)
+                && a.target(Act::Pref(Pref::Card)).is_some()
+        });
+        assert!(!a.card.enabled(), "the shortcut must not turn on the card");
+        a.show(Dialog::info("测试：保留原弹窗", "不关闭已有弹窗"));
+        let tx = a.dialog.as_ref().unwrap().tx;
+        a.tray_event(shell::Event::CardSettings).unwrap();
+        assert_eq!(a.dialog.as_ref().map(|d| d.tx), Some(tx));
+        a.click(Act::Dismiss);
+        a.click(Act::Dismiss);
+        a.shutdown();
+    });
+}
+
+#[test]
+fn card_close_from_native_window_and_reopen_from_tray_agree_after_theme_refresh() {
+    use easyddl_appearance::{CustomAppearance, DesktopAppearance, InterfaceStyle};
+    use easyddl_card::DesktopCard;
+
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        let native_state = || DesktopCard::new(dir.path(), 0).enabled();
+        assert!(!native_state());
+        for (w, h, dpi) in [(960., 720., 1.25), (595., 654., 1.5)] {
+            SCALE.set(Some(dpi));
+            let ratio = dpi / a.window.frame().scale;
+            a.size(w * ratio, h * ratio);
+            a.tray_event(shell::Event::CardSettings).unwrap();
+            a.click(Act::Pref(Pref::Card));
+            assert!(a.settings.card && native_state());
+            let card = a.card.hwnd() as HWND;
+            assert!(!card.is_null());
+            assert_ne!(unsafe { IsWindowVisible(card) }, 0);
+
+            // Switch the fixture's saved appearance and deliver the same
+            // window messages used by Windows. No global OS settings change.
+            DesktopAppearance::System.save(dir.path()).unwrap();
+            let palette = CustomAppearance::from(easyddl_appearance::DARK);
+            let draft = InterfaceStyle {
+                colors: Some(palette),
+                text: 113,
+                ..InterfaceStyle::default()
+            };
+            draft.save(dir.path()).unwrap();
+            unsafe {
+                SendMessageW(a.window.hwnd() as HWND, WM_THEMECHANGED, 0, 0);
+                SendMessageW(card, WM_THEMECHANGED, 0, 0);
+                SendMessageW(card, WM_DISPLAYCHANGE, 0, 0);
+            }
+            a.until("custom palette refreshed with card still open", |a| {
+                a.theme.style == draft && a.settings.card
+            });
+            assert_eq!(a.card.hwnd() as HWND, card);
+            assert!(native_state());
+            assert_eq!(InterfaceStyle::try_read(dir.path()).unwrap(), draft);
+
+            // Exercise the actual card HWND close path, not the app toggle a
+            // second time. Its Changed event must update the already-open panel.
+            unsafe { SendMessageW(card, WM_CLOSE, 0, 0); }
+            a.until("card close reflected in settings and saved flags", |a| {
+                !a.settings.card && !a.card.enabled() && a.card.hwnd() == 0
+            });
+            assert!(!native_state());
+            assert_eq!(a.settings.section, Some(Section::General));
+            assert!(a.target(Act::Pref(Pref::FindCard)).is_none());
+
+            a.click(Act::Dismiss);
+            a.window.hide();
+            a.tray_event(shell::Event::CardSettings).unwrap();
+            a.until("tray reopens the panel without re-enabling the card", |a| {
+                a.window.visible()
+                    && a.settings.section == Some(Section::General)
+                    && !a.settings.card
+            });
+            assert_eq!(a.card.hwnd(), 0);
+            assert_eq!(InterfaceStyle::try_read(dir.path()).unwrap(), draft);
+            a.click(Act::Dismiss);
+        }
+        SCALE.set(None);
+        a.shutdown();
+    });
+}
+
+#[test]
+fn failed_card_close_save_remains_visible_from_tray_after_window_closes() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    gui(|| {
+        let dir = tempfile::tempdir().unwrap();
+        school(dir.path());
+        let mut a = fixture(dir.path());
+        if a.guarded() {
+            a.click(Act::Guide(Guide::Skip));
+        }
+        a.tray_event(shell::Event::CardSettings).unwrap();
+        a.click(Act::Pref(Pref::Card));
+        assert!(a.settings.card);
+        a.click(Act::Dismiss);
+
+        // Deny delete sharing without changing permissions or the bytes. The
+        // state writer must not bypass this lock with a truncate fallback.
+        let path = dir.path().join("desktop-deadlines.properties");
+        let before = fs::read(&path).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ only
+            .open(&path)
+            .unwrap();
+        unsafe { SendMessageW(a.card.hwnd() as HWND, WM_CLOSE, 0, 0); }
+        a.until("failed save still closes the card for this session", |a| {
+            !a.card.enabled() && !a.settings.card && a.card.hwnd() == 0
+        });
+        assert_eq!(fs::read(&path).unwrap(), before);
+        drop(lock);
+        a.tray_event(shell::Event::CardSettings).unwrap();
+        a.until("readable failed-save status remains after native close", |a| {
+            a.layout.elements.iter().any(|text| {
+                text.name.contains("下次启动时可能再次显示")
+                    && text.role == Role::Text
+            })
+        });
+        assert!(a.target(Act::Pref(Pref::FindCard)).is_none());
+        assert!(easyddl_card::DesktopCard::new(dir.path(), 0).enabled());
+
+        // Reopen and close after the synthetic lock is gone; the old warning
+        // must not survive a successful save or imply the card is still on.
+        a.click(Act::Pref(Pref::Card));
+        a.click(Act::Pref(Pref::Card));
+        assert!(!a.settings.card && a.settings.card_message.is_empty());
+        assert!(!easyddl_card::DesktopCard::new(dir.path(), 0).enabled());
+        a.click(Act::Dismiss);
         a.shutdown();
     });
 }

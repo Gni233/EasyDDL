@@ -68,7 +68,7 @@ impl Agenda {
             );
             y += 23.;
         }
-        let size = if col > 500. { 23. } else { 20. };
+        let size = if col > 500. { 25. } else { 22. };
         y += s.paragraph(
             rect(x, y, col, 1.),
             &row.title,
@@ -323,13 +323,28 @@ impl Agenda {
             );
             end = slot.x - 3.;
         }
-        let size = if end - b.x < 168. { 17. } else { 20. };
-        let time = rect(b.x + 14., b.y + h * 0.43, end - b.x - 14., h * 0.46);
+        let correction = if !self.read_only
+            && row.date.is_none()
+            && !row.archived
+            && dates::editable(item)
+        {
+            let w = s.button_width("校正", None).max(70.);
+            let button = rect(b.right() - w - 10., b.cy() - 16., w, 32.);
+            end = end.min(button.x - 10.);
+            Some(button)
+        } else {
+            None
+        };
+        let time = rect(b.x + 14., b.y + h * 0.43, (end - b.x - 14.).max(1.), h * 0.46);
+        let size = if s.text_width(&t, 20., 650) > time.w { 17. } else { 20. };
         s.label(time, &t, size, 650, p.ink, Align::Left);
-        if !self.read_only && row.date.is_none() && !row.archived && dates::editable(item) {
-            let w = 70.;
-            let u = rect(b.right() - w - 10., b.cy() - 16., w, 32.);
-            s.button(u, Act::Item(id, EditKind::Correct), "校正", Tone::Outline);
+        if let Some(button) = correction {
+            s.button(
+                button,
+                Act::Item(id, EditKind::Correct),
+                "校正",
+                Tone::Outline,
+            );
         }
         h
     }

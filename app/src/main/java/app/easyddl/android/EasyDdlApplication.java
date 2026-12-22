@@ -16,6 +16,9 @@ public final class EasyDdlApplication extends Application {
             HomeworkLearningJob.request(this);
         });
         deadlineRules = new Preferences(this).observeDeadlineRules(changed);
+        // A service can recreate the process without an activity or boot broadcast.
+        // Recheck local reminder alarms, not capture, network feeds, or model work.
+        Reminders.schedule(this);
     }
 
     @Override public void onConfigurationChanged(Configuration config) {

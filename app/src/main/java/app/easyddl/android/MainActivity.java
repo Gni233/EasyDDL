@@ -76,10 +76,10 @@ import app.easyddl.core.ItemRules;
 import app.easyddl.core.CourseRoster;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.graphics.Insets;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -138,7 +138,11 @@ public final class MainActivity extends Activity {
     private static final String INTAKE_PREVIEW_READY = "已生成规则预览。";
     private static final Intake.Kind[] KINDS = Intake.Kind.values();
     private static final List<Provider> COURSE_PLATFORMS = CourseLinks.ACTIVE_PROVIDERS;
-    private static final int AXIS_DAY = 72;
+    private static final int AXIS_DAY = 76;
+    private static final int AGENDA_ROW_TITLE_SP = 16;
+    private static final int AGENDA_ROW_TIME_SP = 14;
+    private static final int AGENDA_META_SP = 12;
+    private static final int AGENDA_STAMP_GAP_DP = 12;
     private static final int AXIS_ROW = 64;
     private static final int AXIS_DOT = 10;
     private static final int DETAIL_WIDTH = 680;
@@ -190,6 +194,7 @@ public final class MainActivity extends Activity {
     private SummaryAnswer summaryAnswer;
     private long expandedDraftArchive = -1;
     private SummaryFilePicker summaryFilePicker;
+    private SummaryAttachmentOwner restoredSummaryPicker;
     private AlertDialog summaryLeavePrompt;
     private boolean assignmentInformation;
     private Provider checkingCourse;
@@ -200,12 +205,14 @@ public final class MainActivity extends Activity {
     private RecoveredView recoveredView;
     private AgendaUpdate.Position updatePosition;
     private CompletionAnchor completionAnchor;
+    private final TimelineDetailMotion timelineDetailMotion = new TimelineDetailMotion();
     private int restoreScroll = -1;
     private boolean resumed;
     private LinearLayout root;
     private ScrollView scroll;
     private boolean intakeOpen;
     private String intakeDraft = InstructionPlan.INTAKE_EXAMPLE;
+    private IntakeComposeDraft localIntakeDraft;
     private final IntakeConversation intakeConversation = new IntakeConversation();
     private List<IntakeAction> intakeActions = List.of();
     private IntakeFollowUp intakeFollowUp;
@@ -226,6 +233,8 @@ public final class MainActivity extends Activity {
     private long intakeGeneration;
     private IntakePreview intakePreview;
     private View intakePreviewCard;
+    private View intakePreviewRegion;
+    private boolean fillingIntakeEditor;
     private LinearLayout timeline;
     private TextView nearestDeadline;
     private List<DeadlinePresentation.Entry> activeDeadlines = List.of();
@@ -252,7 +261,8 @@ public final class MainActivity extends Activity {
     private LocalDate dayFilter;
     private List<Timeline.Day> previousDays = java.util.Collections.emptyList();
     private Intake.Source source;
-    private String query = "";
+    private AgendaSearchState agendaSearch = AgendaSearchState.closed();
+    private AgendaSearchBar inboxSearchBar;
     private long openedId = -1;
     private long expandedOriginals = -1;
     private int axisScroll = -1;
@@ -272,7 +282,8 @@ public final class MainActivity extends Activity {
     private record IntakeAction(String label, Runnable action, boolean primary) {
         IntakeAction(String label, Runnable action) { this(label, action, false); }
     }
-    private record IntakePreview(IntakeOverview overview, List<String> sections, IntakeExamples examples, Runnable apply) {}
+    private record IntakePreview(String sourceText, IntakeOverview overview, List<String> sections,
+                                 IntakeExamples examples, Runnable apply) {}
     /** A single reversible action surfaced inline for a short window after it is applied. */
     private record UndoOffer(String message, String action, Runnable undo) {}
     private record SummaryFilePicker(SummaryAnswer answer, int generation) {}
@@ -350,7 +361,7 @@ public final class MainActivity extends Activity {
         }
 
         void pick() {
-            if (summaryFilePicker != null) return;
+            if (summaryFilePicker != null || restoredSummaryPicker != null) return;
             var intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             summaryFilePicker = new SummaryFilePicker(this, generation);
@@ -522,6 +533,11 @@ public final class MainActivity extends Activity {
         ui = new Paper(this);
         updates = new AndroidUpdates(this, this::showUpdateIfReady);
         preferences = new Preferences(this);
+        // Unlike synced intake settings, this is unsent text for this installation only.
+        var draftPreferences = getSharedPreferences("intake_compose_local", MODE_PRIVATE);
+        localIntakeDraft = new IntakeComposeDraft(() -> draftPreferences.getString("text", null),
+                text -> draftPreferences.edit().putString("text", text).apply());
+        intakeDraft = localIntakeDraft.restore(intakeDraft);
         // An unfinished guide outranks the inbox check so a kill mid-guide still resumes its step.
         boolean existingInbox = getDatabasePath("easyddl-inbox.db").exists();
         onboardingActive = saved != null ? saved.getBoolean("onboardingActive", false)
@@ -562,13 +578,18 @@ public final class MainActivity extends Activity {
         InboxStore.subscribe(changes);
         if (saved != null) {
             openedId = saved.getLong("openedId", -1);
+            var picker = saved.getBundle("summaryAttachmentPicker");
+            if (picker != null && !DeadlineWidget.OPEN.equals(getIntent().getAction())) {
+                restoredSummaryPicker = SummaryAttachmentOwner.identified(picker.getLong("id", -1),
+                        picker.getString("assignment"));
+            }
             assignmentInformation = saved.getBoolean("assignmentInformation");
             settingsOpen = saved.getBoolean("settings");
             sourcesOpen = saved.getBoolean("sourcesOpen");
             sourceCheckFeedback = saved.getString("sourceCheckFeedback", "");
             intakeOpen = saved.getBoolean("intakeOpen");
             reminderPermissionRequested = saved.getBoolean("reminderPermissionRequested");
-            intakeDraft = saved.getString("intakeDraft", intakeDraft);
+            intakeDraft = localIntakeDraft.restore(saved.getString("intakeDraft", intakeDraft));
             intakeUseModel = saved.getBoolean("intakeUseModel");
             intakeFollowUp = IntakeFollowUp.restore(saved.getBundle("intakeFollowUp"));
             var intakeMessages = saved.getStringArrayList("intakeMessages");
@@ -584,7 +605,8 @@ public final class MainActivity extends Activity {
             intakeNeedsModel = saved.getBoolean("intakeNeedsModel");
             intakeReplyExpected = saved.getBoolean("intakeReplyExpected");
             if (saved.getBoolean("intakePreviewLost")) {
-                if (intakeDraft.isBlank()) intakeDraft = intakeConversation.latestMessage();
+                // An explicit local deletion must win over a legacy preview Bundle.
+                intakeDraft = localIntakeDraft.recoverPreview(intakeDraft, intakeConversation.latestMessage());
                 intakeConversation.withdrawPreview(INTAKE_PREVIEW_READY);
                 intakeMessage = "草稿已恢复，可以继续调整。";
                 intakeReplyExpected = false;
@@ -597,7 +619,7 @@ public final class MainActivity extends Activity {
             }
             String savedSource = saved.getString("source");
             if (savedSource != null) source = Intake.Source.valueOf(savedSource);
-            query = saved.getString("query", "");
+            agendaSearch = new AgendaSearchState(saved.getString("query", ""), saved.getBoolean("agendaSearchExpanded"));
             inboxScroll = saved.getInt("inboxScroll");
             axisScroll = saved.getInt("axisScroll", -1);
             itemLimit = saved.getInt("itemLimit", 60);
@@ -608,6 +630,12 @@ public final class MainActivity extends Activity {
             var update = saved.getBundle("updatePosition");
             if (update != null && openedId >= 0) updatePosition = new AgendaUpdate.Position(update.getLong("item"),
                     update.getInt("index"), update.getInt("offset"));
+            var timelineReturn = saved.getBundle("timelineDetailReturn");
+            if (timelineReturn != null && !settingsOpen && updatePosition == null
+                    && !DeadlineWidget.OPEN.equals(getIntent().getAction())) {
+                timelineDetailMotion.restoreReturn(TimelineDetailReturn.restore(timelineReturn.getLong("id", -1),
+                        timelineReturn.getInt("scrollY", -1), timelineReturn.getBoolean("keyboardFocus"), openedId));
+            }
             var notification = saved.getBundle("namedNotification");
             if (notification != null && !DeadlineWidget.OPEN.equals(getIntent().getAction())) {
                 String kind = notification.getString("kind");
@@ -672,6 +700,19 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         var position = recoveredView == null ? agendaPosition() : recoveredView.previous();
         out.putLong("openedId", position.opened());
+        // The OS owns the open picker. Save only its assignment owner, not the
+        // result or temporary URI grants; Android will return those separately.
+        var picker = summaryFilePicker;
+        var owner = restoredSummaryPicker;
+        if (picker != null && picker.answer() == summaryAnswer && picker.generation() == summaryAnswer.generation) {
+            owner = SummaryAttachmentOwner.identified(summaryAnswer.id, summaryAnswer.assignment);
+        }
+        if (owner != null && !position.settings() && recoveredView == null && owner.id() == position.opened()) {
+            var pending = new Bundle();
+            pending.putLong("id", owner.id());
+            pending.putString("assignment", owner.assignment());
+            out.putBundle("summaryAttachmentPicker", pending);
+        }
         out.putBoolean("onboardingActive", onboardingActive);
         out.putBoolean("onboardingReplay", guideReplay);
         if (guide != null) out.putString("onboardingStep", app.easyddl.core.OnboardingState.write(guide.step()));
@@ -699,7 +740,8 @@ public final class MainActivity extends Activity {
         out.putBoolean("intakeApplying", applyingIntakePreview);
         out.putBoolean("intakeRequestPending", intakeRequest != null || intakeCampus != null);
         if (source != null) out.putString("source", source.name());
-        out.putString("query", query);
+        out.putString("query", agendaSearch.text());
+        out.putBoolean("agendaSearchExpanded", agendaSearch.expanded());
         out.putInt("inboxScroll", position.homeScroll());
         out.putInt("axisScroll", position.axis());
         out.putInt("itemLimit", position.limit());
@@ -712,6 +754,15 @@ public final class MainActivity extends Activity {
             update.putInt("index", updatePosition.index());
             update.putInt("offset", updatePosition.offset());
             out.putBundle("updatePosition", update);
+        }
+        var timelineReturn = recoveredView == null && updatePosition == null && !settingsOpen
+                ? timelineDetailMotion.returnFor(position.opened()) : null;
+        if (timelineReturn != null) {
+            var savedReturn = new Bundle();
+            savedReturn.putLong("id", timelineReturn.id());
+            savedReturn.putInt("scrollY", timelineReturn.scrollY());
+            savedReturn.putBoolean("keyboardFocus", timelineReturn.keyboardFocus());
+            out.putBundle("timelineDetailReturn", savedReturn);
         }
         if (namedNotificationCheck != null) namedNotificationCheck.save(out);
     }
@@ -1048,13 +1099,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (request == PICK_SUMMARY_FILES) {
-            var picker = summaryFilePicker;
-            summaryFilePicker = null;
-            if (picker != null && picker.answer() == summaryAnswer && picker.generation() == summaryAnswer.generation
-                    && result == RESULT_OK && data != null) {
-                summaryAnswer.addFiles(CourseDraftAttachments.selected(data.getClipData(), data.getData()), null,
-                        (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
-            }
+            finishSummaryAttachmentPick(result, data);
             return;
         }
         if (request == CourseAssignmentPane.PICK_FILE) {
@@ -1091,14 +1136,23 @@ public final class MainActivity extends Activity {
         var result = recovered == null ? null : AgendaSelection.stored(recovered);
         if (result == null) return;
         var items = result.targets(store::rememberedEntry, InboxStore.Entry::id);
-        if (items.isEmpty()) { toast(provider.label + " · 已检查，暂无新增"); return; }
+        var feedback = CourseRecoveryFeedback.of(result.refs().size(), items.size());
+        if (feedback.kind() == CourseRecoveryFeedback.Kind.NO_CHANGES) {
+            toast(provider.label + " · " + feedback.message());
+            return;
+        }
+        if (feedback.kind() == CourseRecoveryFeedback.Kind.NOT_AVAILABLE) {
+            new AlertDialog.Builder(this).setTitle(provider.label + " · 补查结果暂不可打开")
+                    .setMessage(feedback.message()).setPositiveButton("关闭", null).show();
+            return;
+        }
         if (openedId > 0 && items.stream().anyMatch(item -> item.id() == openedId)) {
             render(true);
             toast(provider.label + " · 已补齐这项作业的来源");
             return;
         }
         new AlertDialog.Builder(this).setTitle(provider.label + " · " + SourceCoverage.HEADING)
-                .setMessage("本次补查更新了 " + items.size() + " 项").setNegativeButton("关闭", null)
+                .setMessage(feedback.message()).setNegativeButton("关闭", null)
                 .setPositiveButton(AgendaSelection.VIEW_RECOVERED, (dialog, choice) -> {
                     if (!showRecovered(result.refs())) toast(AgendaSelection.RECOVERED_MISSING);
                 }).show();
@@ -1116,6 +1170,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        timelineDetailMotion.clear();
         updates.close();
         if (feedback != null) feedback.close();
         if (guideSpotlight != null) {
@@ -1174,9 +1229,12 @@ public final class MainActivity extends Activity {
             restoreAgendaPosition();
             navigate();
         } else if (settingsOpen || openedId >= 0) {
+            var origin = timelineDetailMotion.takeReturn(settingsOpen ? -1 : openedId);
+            if (origin != null) restoreScroll = origin.scrollY();
             settingsOpen = false;
             openedId = -1;
             navigate();
+            restoreTimelinePosition(origin);
         } else if (intakePage() && intakePreview != null) {
             adjustIntakePreview(false);
         } else if (intakeOpen || sourcesOpen) {
@@ -1187,6 +1245,9 @@ public final class MainActivity extends Activity {
     }
 
     private void handleIntent(Intent intent) {
+        if (DeadlineWidget.OPEN.equals(intent.getAction()) || intent.hasExtra(Reminders.OPEN_ENTRY)) {
+            timelineDetailMotion.clear();
+        }
         // Deep links (share, reminder, widget, external links) must pass the first-use screen untouched.
         if (onboardingActive && !Intent.ACTION_MAIN.equals(intent.getAction())) completeOnboarding();
         if (DeadlineWidget.OPEN.equals(intent.getAction())) {
@@ -1222,7 +1283,7 @@ public final class MainActivity extends Activity {
         assignmentInformation = false;
         completionAnchor = null;
         dayFilter = null;
-        query = "";
+        agendaSearch = AgendaSearchState.closed();
         restoreScroll = -1;
         if (item != null) rememberOpened(item.id());
         else toast("这条事项已变化或已移除，请重新打开事项或查询");
@@ -1234,11 +1295,51 @@ public final class MainActivity extends Activity {
     }
 
     private void openDetails(long id) {
-        openDetails(id, null);
+        switchDetails(id, () -> showDetails(id, null));
     }
 
+    // The two-argument entry comes from a timeline row, even when it has no completion neighbor.
     private void openDetails(long id, CompletionAnchor anchor) {
-        switchDetails(id, () -> showDetails(id, anchor));
+        var originalTimeline = timeline;
+        var originalScroll = scroll;
+        View row = originalTimeline == null ? null : originalTimeline.findViewWithTag(id);
+        if (originalScroll == null || row == null || row.getParent() != originalTimeline || openedId >= 0
+                || settingsOpen || recoveredView != null || updatePosition != null) {
+            switchDetails(id, () -> showDetails(id, anchor));
+            return;
+        }
+        switchDetails(id, () -> {
+            if (timeline != originalTimeline || scroll != originalScroll || openedId >= 0
+                    || row.getParent() != originalTimeline) return;
+            int offset = originalScroll.getScrollY();
+            boolean keyboardFocus = row.hasFocus() && !row.isInTouchMode();
+            showDetails(id, anchor);
+            if (openedId == id) timelineDetailMotion.enter(id, offset, keyboardFocus, scroll,
+                    ui.style.motion(), ui.dp(4));
+        });
+    }
+
+    private void restoreTimelinePosition(TimelineDetailReturn origin) {
+        if (origin == null || timeline == null || scroll == null) return;
+        var target = scroll;
+        var list = timeline;
+        Runnable restore = () -> {
+            if (scroll != target || timeline != list || openedId >= 0) return;
+            target.scrollTo(0, origin.scrollY());
+            if (!origin.keyboardFocus()) return;
+            View row = list.findViewWithTag(origin.id());
+            if (row == null || row.getParent() != list || !row.isShown()) return;
+            int y = rowViewportY(target, row);
+            if (origin.restoreFocus(row.isInTouchMode(), y < target.getHeight() && y + row.getHeight() > 0)) row.requestFocus();
+        };
+        if (target.isLaidOut()) target.post(restore);
+        else target.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View view, int left, int top, int right, int bottom,
+                                                 int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                target.removeOnLayoutChangeListener(this);
+                target.post(restore);
+            }
+        });
     }
 
     private void switchDetails(long id, Runnable open) {
@@ -1273,6 +1374,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showDetails(long id, CompletionAnchor anchor) {
+        timelineDetailMotion.clear();
         openedId = id;
         completionAnchor = anchor;
         settingsOpen = false;
@@ -1443,6 +1545,8 @@ public final class MainActivity extends Activity {
     }
 
     private void render(boolean keepScroll, CompletionAnchor anchor) {
+        // A new view tree supersedes any still-running visual transition.
+        timelineDetailMotion.cancelAnimation();
         dates.clear();
         displays.clear();
         itemRules = preferences.itemRules();
@@ -1483,12 +1587,13 @@ public final class MainActivity extends Activity {
         detailDeadlineCard = null;
         queryReturnButton = null;
         timeline = null;
+        inboxSearchBar = null;
         dateTail = null;
         dateLayout = null;
         dateBranchRightEdges = Map.of();
 
         boolean shortIntake = intakeVisible && getResources().getConfiguration().screenHeightDp < 480;
-        LinearLayout masthead = ui.row();
+        LinearLayout masthead = home && recoveredView == null ? homeMasthead() : ui.row();
         masthead.setBackgroundColor(home ? ui.colors.paper() : ui.colors.surface());
         masthead.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(6));
         if (recoveredView != null) {
@@ -1516,9 +1621,6 @@ public final class MainActivity extends Activity {
         } else if (intakeVisible && (!intakeConversation.isEmpty() || !intakeMessage.isBlank() || !intakeActions.isEmpty())) {
             masthead.setGravity(Gravity.END);
             masthead.addView(ui.quietButton("新会话", this::newIntakeConversation));
-        } else if (home) {
-            addInboxSearch(masthead);
-            ui.marginButton(masthead, ui.quietButton("设置", this::openSettingsPage));
         }
         if (assignmentPane == null) {
             if (masthead.getChildCount() > 0 && !shortIntake) {
@@ -1770,6 +1872,30 @@ public final class MainActivity extends Activity {
         return entry;
     }
 
+    private void finishSummaryAttachmentPick(int result, Intent data) {
+        var picker = summaryFilePicker;
+        var restored = restoredSummaryPicker;
+        // Consume the request on cancellation or mismatch too.
+        summaryFilePicker = null;
+        restoredSummaryPicker = null;
+        if (result != RESULT_OK || data == null) return;
+        var selected = CourseDraftAttachments.selected(data.getClipData(), data.getData());
+        if (selected.isEmpty()) return;
+
+        if (picker != null) {
+            if (picker.answer() != summaryAnswer || picker.generation() != summaryAnswer.generation) return;
+        } else {
+            if (restored == null || settingsOpen || recoveredView != null || openedId != restored.id()) return;
+            var entry = store.find(openedId);
+            if (entry == null || !restored.matches(entry.id(), CourseLinks.assignmentKey(entry.link()),
+                    CourseAssignmentPane.supports(entry) && !entry.done() && !entry.submitted())) return;
+            // Pending activity results can arrive before onResume builds the detail views.
+            if (summaryAnswer == null) summaryAnswer = new SummaryAnswer(entry);
+            else if (!restored.matches(summaryAnswer.id, summaryAnswer.assignment, summaryAnswer.generation == 0)) return;
+        }
+        summaryAnswer.addFiles(selected, null, (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0);
+    }
+
     private void keepAssignmentPane(InboxStore.Entry entry) {
         if (assignmentPane != null && !assignmentPane.owns(entry)) {
             assignmentPane.close();
@@ -2010,44 +2136,44 @@ public final class MainActivity extends Activity {
         renderTimeline();
     }
 
+    private LinearLayout homeMasthead() {
+        var searchLane = ui.row();
+        var controls = ui.row();
+        controls.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        addInboxSearch(searchLane);
+        addQueryReturn(controls);
+        ui.marginButton(controls, ui.quietButton("设置", this::openSettingsPage));
+        var search = inboxSearchBar;
+        var header = new LinearLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                int unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                controls.measure(unspecified, unspecified);
+                int available = MeasureSpec.getSize(width) - getPaddingLeft() - getPaddingRight();
+                boolean stacked = MeasureSpec.getMode(width) != MeasureSpec.UNSPECIFIED
+                        && !AgendaVisualLayout.fitsTogether(available, search.minimumLaneWidth(),
+                                controls.getMeasuredWidth(), 0);
+                setOrientation(stacked ? VERTICAL : HORIZONTAL);
+                var searchSize = (LayoutParams) searchLane.getLayoutParams();
+                searchSize.width = stacked ? LayoutParams.MATCH_PARENT : 0;
+                searchSize.weight = stacked ? 0 : 1;
+                ((LayoutParams) controls.getLayoutParams()).width = stacked ? LayoutParams.MATCH_PARENT : LayoutParams.WRAP_CONTENT;
+                super.onMeasure(width, height);
+            }
+        };
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.addView(searchLane, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(controls, new LinearLayout.LayoutParams(-2, -2));
+        return header;
+    }
+
     private void addInboxSearch(LinearLayout toolbar) {
-        EditText search = field("搜索事项", query, 1);
-        search.setSingleLine(true);
-        search.setBackground(ui.fieldSurface(ui.colors.surface(), BUTTON_RADIUS));
-        search.setContentDescription("搜索事项");
-        search.setVisibility(query.isBlank() ? View.INVISIBLE : View.VISIBLE);
-        search.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                query = text.toString();
+        inboxSearchBar = new AgendaSearchBar(toolbar, ui, field("搜索事项", agendaSearch.text(), 1), agendaSearch, (state, refilter) -> {
+            agendaSearch = state;
+            if (refilter) {
                 itemLimit = 60;
                 renderTimeline();
             }
-            @Override public void afterTextChanged(Editable text) {}
         });
-        search.setPaddingRelative(ui.dp(SPACING_MEDIUM), 0, ui.dp(SPACING_MEDIUM), 0);
-        search.setMinimumHeight(ui.dp(48));
-        ui.weight(toolbar, search);
-        var magnifier = new android.widget.ImageButton(this);
-        magnifier.setImageResource(R.drawable.ic_search);
-        magnifier.setColorFilter(ui.colors.muted());
-        magnifier.setBackground(ui.touchSurface(android.graphics.Color.TRANSPARENT, BUTTON_RADIUS));
-        magnifier.setContentDescription(query.isBlank() ? "搜索事项" : "关闭搜索");
-        magnifier.setOnClickListener(view -> {
-            var keyboard = getSystemService(android.view.inputmethod.InputMethodManager.class);
-            if (search.getVisibility() == View.VISIBLE) {
-                if (keyboard != null) keyboard.hideSoftInputFromWindow(search.getWindowToken(), 0);
-                search.setText("");
-                search.setVisibility(View.INVISIBLE);
-                magnifier.setContentDescription("搜索事项");
-            } else {
-                search.setVisibility(View.VISIBLE);
-                if (search.requestFocus() && keyboard != null) keyboard.showSoftInput(search, 0);
-                magnifier.setContentDescription("关闭搜索");
-            }
-        });
-        toolbar.addView(magnifier, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        addQueryReturn(toolbar);
     }
 
     private void renderUpdateCount() {
@@ -2245,8 +2371,7 @@ public final class MainActivity extends Activity {
         dates.clear();
         displays.clear();
         timeline.removeAllViews();
-        String needle = Intake.normalize(query);
-        List<InboxStore.Entry> filtered = new ArrayList<>();
+        String needle = Intake.normalize(agendaSearch.text());
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = LocalDate.now(zone);
         long now = System.currentTimeMillis();
@@ -2254,11 +2379,11 @@ public final class MainActivity extends Activity {
         var itemOrder = java.util.Comparator.comparing((InboxStore.Entry item) -> display(item).priority())
                 .thenComparingInt(item -> Timeline.scanOrder(axisOrder(item), now))
                 .thenComparing(this::axisOrder, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()));
-        if (recoveredView != null) filtered.addAll(recoveredView.selection().targets(store::rememberedEntry, InboxStore.Entry::id));
-        else for (InboxStore.Entry item : store.all()) {
-            if ((needle.isEmpty() || Intake.normalize(title(item)).contains(needle) || Intake.normalize(item.title()).contains(needle))
-                    && (source == null || store.evidence(item.id()).stream().anyMatch(record -> record.source() == source))) filtered.add(item);
-        }
+        List<InboxStore.Entry> filtered = recoveredView != null
+                ? recoveredView.selection().targets(store::rememberedEntry, InboxStore.Entry::id)
+                : AgendaListPolicy.matching(store.all(), needle, item -> Intake.normalize(title(item)),
+                        item -> Intake.normalize(item.title()),
+                        item -> source == null || store.evidence(item.id()).stream().anyMatch(record -> record.source() == source));
         List<Timeline.Point> points = new ArrayList<>();
         var branches = new LinkedHashMap<LocalDate, List<InboxStore.Entry>>();
         var completed = new LinkedHashMap<LocalDate, List<InboxStore.Entry>>();
@@ -2274,7 +2399,8 @@ public final class MainActivity extends Activity {
             points.add(point);
             branches.computeIfAbsent(point.day(), ignored -> new ArrayList<>()).add(item);
         }
-        if (dayFilter != null && !branches.containsKey(dayFilter)) dayFilter = null;
+        boolean additionallyFiltered = recoveredView == null && (source != null || !needle.isEmpty());
+        dayFilter = AgendaListPolicy.availableDay(dayFilter, branches.keySet(), additionallyFiltered);
         branches.values().forEach(items -> items.sort(itemOrder));
         // The nearest identity must be decided before either the strip or the rows are drawn so the
         // summary, date tone, and row highlight all describe the same moment in this render.
@@ -2283,11 +2409,14 @@ public final class MainActivity extends Activity {
         activeDeadlines = collectActiveDeadlines(filtered);
         refreshNearestDeadline(now);
         renderDateStrip(Timeline.days(points, completed.keySet(), today), branches, completed, today);
-        filtered.removeIf(item -> item.done() || dayFilter != null && !point(item).day().equals(dayFilter));
-        if (filtered.isEmpty()) {
-            if (recoveredView != null && !completed.isEmpty()) return;
+        var rows = AgendaListPolicy.rows(filtered, dayFilter, InboxStore.Entry::done,
+                item -> point(item).day(), itemOrder, item -> waitsForDate(item, point(item)), itemLimit);
+        var content = AgendaListPolicy.content(!rows.items().isEmpty(), recoveredView != null,
+                !completed.isEmpty(), source != null, !needle.isEmpty());
+        if (content == AgendaListPolicy.Content.COMPLETED_ONLY) return;
+        if (content != AgendaListPolicy.Content.ROWS) {
             LinearLayout empty = ui.panel(ui.colors.surface());
-            if (recoveredView == null && source == null && needle.isEmpty() && completed.isEmpty()) {
+            if (content == AgendaListPolicy.Content.FIRST_COURSE) {
                 firstCourseEmpty = true;
                 showFirstCourse(empty);
                 // The spotlight already contains the course action and demo. Keep just
@@ -2296,8 +2425,12 @@ public final class MainActivity extends Activity {
                         guide.step() == app.easyddl.core.OnboardingState.Step.ADD_HOMEWORK)
                     empty.setVisibility(View.INVISIBLE);
             } else {
-                String message = recoveredView != null ? AgendaSelection.RECOVERED_MISSING
-                        : source != null || !needle.isEmpty() ? "没有匹配的待处理事项" : "暂无待处理事项";
+                String message = switch (content) {
+                    case RECOVERED_MISSING -> AgendaSelection.RECOVERED_MISSING;
+                    case NO_MATCHES -> dayFilter == null ? "没有匹配的待处理事项"
+                            : Timeline.label(dayFilter, today) + "没有匹配的待处理事项";
+                    default -> "暂无待处理事项";
+                };
                 ui.add(empty, ui.text(message, 15, ui.colors.muted(), false), 0);
                 var recovery = ui.actionRow();
                 if (recoveredView != null) {
@@ -2307,11 +2440,15 @@ public final class MainActivity extends Activity {
                     }));
                 }
                 if (!needle.isEmpty()) {
-                    recovery.addView(ui.button("清除搜索", false, () -> {
-                        query = "";
-                        itemLimit = 60;
-                        render(false);
-                    }));
+                    if (inboxSearchBar != null && recoveredView == null) {
+                        recovery.addView(ui.button("清除搜索词", false, inboxSearchBar::clearQuery));
+                    } else {
+                        recovery.addView(ui.button("清除搜索", false, () -> {
+                            agendaSearch = AgendaSearchState.closed();
+                            itemLimit = 60;
+                            render(false);
+                        }));
+                    }
                 }
                 if (source != null) {
                     recovery.addView(ui.button("清除来源筛选", false, () -> {
@@ -2332,22 +2469,15 @@ public final class MainActivity extends Activity {
             ui.add(timeline, empty, 8);
             return;
         }
-        filtered.sort(itemOrder);
-        var visible = new ArrayList<InboxStore.Entry>();
-        var waiting = new ArrayList<InboxStore.Entry>();
-        for (var item : filtered) (waitsForDate(item, point(item)) ? waiting : visible).add(item);
-        int firstWaitingDate = waiting.isEmpty() ? -1 : visible.size();
-        visible.addAll(waiting);
-        int shown = Math.min(itemLimit, visible.size());
-        for (int i = 0; i < shown; i++) {
-            var item = visible.get(i);
+        for (int i = 0; i < rows.shown(); i++) {
+            var item = rows.items().get(i);
             var point = point(item);
-            if (i == firstWaitingDate) {
+            if (i == rows.firstWaiting()) {
                 ui.add(timeline, ui.text(Timeline.WAITING_FOR_DATE, CAPTION_SIZE, ui.colors.muted(), true), SPACING_MEDIUM);
             }
             ui.add(timeline, inboxItem(item, point, today), 0);
         }
-        if (shown < filtered.size()) {
+        if (rows.hasMore()) {
             ui.add(timeline, ui.button("再显示 60 项", false, () -> {
                 itemLimit += 60;
                 renderTimeline();
@@ -2355,8 +2485,36 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private FirstImportCopy firstImportCopy(CourseSync.FirstImport next) {
+        return next != null ? next.copy() : FirstImportCopy.forState(FirstImportCopy.State.CONNECT,
+                Provider.UCAS.label, -1, -1);
+    }
+
     private void showFirstCourse(LinearLayout empty) {
         var next = courses.firstImport(preferences.rule());
+        if (onboardingActive) {
+            showGuideFirstCourse(empty, next);
+            return;
+        }
+        var copy = firstImportCopy(next);
+        var heading = ui.text(copy.title(), 16, ui.colors.ink(), true);
+        ui.heading(heading);
+        ui.add(empty, heading, 0);
+        ui.add(empty, ui.text(copy.body(), 14, ui.colors.muted(), false), 4);
+        firstCourseButton = ui.button(copy.action(), true, () -> {
+            if (next == null) addCourseHomework(IntakeConnections.Course.UCAS);
+            else if (CourseSync.selectedImportProvider(preferences.rule()) == next.provider())
+                LinkRouter.connect(this, next.provider());
+            else renderTimeline();
+        });
+        firstCourseButton.setSingleLine(false);
+        ui.add(empty, firstCourseButton, 10);
+        var demo = ui.quietButton(app.easyddl.core.GuideLight.DEMO, this::loadDemo);
+        demo.setSingleLine(false);
+        ui.add(empty, demo, 2);
+    }
+
+    private void showGuideFirstCourse(LinearLayout empty, CourseSync.FirstImport next) {
         if (next == null) {
             firstCourseButton = ui.button(app.easyddl.core.GuideLight.CONNECT, true,
                     () -> addCourseHomework(IntakeConnections.Course.UCAS));
@@ -2364,12 +2522,13 @@ public final class MainActivity extends Activity {
             ui.add(empty, ui.quietButton(app.easyddl.core.GuideLight.DEMO, this::loadDemo), 8);
             return;
         }
-        if (!next.detail().isEmpty()) ui.add(empty, ui.text(next.detail(), 14, ui.colors.muted(), false), 0);
-        firstCourseButton = ui.button(next.action(), true, () -> {
+        var copy = next.guideCopy();
+        if (!copy.detail().isEmpty()) ui.add(empty, ui.text(copy.detail(), 14, ui.colors.muted(), false), 0);
+        firstCourseButton = ui.button(copy.action(), true, () -> {
             if (CourseSync.selectedImportProvider(preferences.rule()) == next.provider()) LinkRouter.connect(this, next.provider());
             else renderTimeline();
         });
-        ui.add(empty, firstCourseButton, next.detail().isEmpty() ? 0 : 7);
+        ui.add(empty, firstCourseButton, copy.detail().isEmpty() ? 0 : 7);
         ui.add(empty, ui.quietButton(app.easyddl.core.GuideLight.DEMO, this::loadDemo), 8);
     }
 
@@ -2600,7 +2759,7 @@ public final class MainActivity extends Activity {
     }
 
     private float axisDateTextSize() {
-        return android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 12,
+        return android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, 13,
                 getResources().getDisplayMetrics());
     }
 
@@ -2713,16 +2872,30 @@ public final class MainActivity extends Activity {
         var point = point(item);
         String timing = point.axisCaption(item.kind(), dateUnconfirmed(item),
                 item.changed() || item.general().status() == GeneralItems.Status.RESCHEDULED);
-        var caption = ui.deadlineText(courseTiming(item, timing), SUPPORTING_TEXT_SIZE,
+        var caption = ui.deadlineText(timing, AGENDA_META_SP,
                 deadlineStatus(item, point), historical(item), false);
         caption.setSingleLine(true);
         caption.setIncludeFontPadding(false);
         caption.setEllipsize(TextUtils.TruncateAt.END);
+        var byline = ui.row();
+        var action = courseAction(item);
+        if (action.isEmpty()) byline.addView(caption);
+        else {
+            var meta = ui.text(action, AGENDA_META_SP, ui.colors.muted(), false);
+            meta.setSingleLine(true);
+            meta.setIncludeFontPadding(false);
+            meta.setEllipsize(TextUtils.TruncateAt.END);
+            meta.setPaddingRelative(ui.dp(6), 0, 0, 0);
+            // Keep long course labels from pushing the actual date out of the rail.
+            caption.setMaxWidth(Math.max(1, Math.max(extent, limit) - ui.dp(AXIS_DOT + 6)));
+            byline.addView(caption);
+            ui.weight(byline, meta);
+        }
         ui.add(block, text, 0);
-        ui.add(block, caption, 2);
+        ui.add(block, byline, 2);
         ui.line(block, 3);
         block.setBackground(ui.touchSurface(android.graphics.Color.TRANSPARENT, 5));
-        block.setContentDescription("打开事项 " + title + "，" + timing);
+        block.setContentDescription("打开事项 " + title + "，" + AgendaVisualLayout.join(timing, action));
         block.setTooltipText(title);
         block.setFocusable(true);
         block.setOnClickListener(view -> openDetails(item.id()));
@@ -2791,7 +2964,8 @@ public final class MainActivity extends Activity {
                 boolean current = day.date().equals(today);
                 boolean nearest = day.date().equals(nearestAxisDay);
                 float radius = ui.dp(current || selected ? 5 : day.count() > 0 ? 4 : 3);
-                var status = tone != null ? tone : current || selected ? Timeline.DeadlineStatus.UNDATED : Timeline.DeadlineStatus.PAST;
+                var status = tone == Timeline.DeadlineStatus.URGENT ? Timeline.DeadlineStatus.FUTURE
+                        : tone != null ? tone : current || selected ? Timeline.DeadlineStatus.UNDATED : Timeline.DeadlineStatus.PAST;
                 ui.deadlineDot(canvas, paint, x, ui.dp(22), radius, status, tone == null || toneHistorical);
                 if (nearest && !selected) {
                     // A thin ochre ring marks the nearest deadline without disturbing today or the date filter.
@@ -2809,7 +2983,9 @@ public final class MainActivity extends Activity {
                 if (dateScroll == null || cell == null) return;
                 float spatial = timelineDateScale(cell.getLeft() + (int) x, todayCellLeft + (int) x,
                         dateScroll.getScrollX(), dateScroll.getWidth());
-                float scale = Math.min(spatial, (getWidth() - start - ui.dp(2)) / Math.max(1, paint.measureText(date)));
+                float labelRoom = ui.dp(20) / Math.max(1, paint.descent() - paint.ascent());
+                float scale = Math.min(Math.min(spatial, labelRoom),
+                        (getWidth() - start - ui.dp(2)) / Math.max(1, paint.measureText(date)));
                 if (scale > 0) {
                     canvas.save();
                     canvas.translate(start, ui.dp(18));
@@ -2862,40 +3038,62 @@ public final class MainActivity extends Activity {
     private View inboxItem(InboxStore.Entry item, Timeline.Point point, LocalDate today) {
         String change = item.changed() ? "已改期" : item.general().status().label;
         LinearLayout container = ui.column();
-        container.setPadding(ui.dp(SPACING_SMALL), ui.dp(10), ui.dp(SPACING_SMALL), ui.dp(10));
-        container.setMinimumHeight(ui.dp(60));
+        container.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+        container.setMinimumHeight(ui.dp(64));
         styleInboxSurface(container, item.id());
         String status = dateUnconfirmed(item) ? "待确认" : change;
-        TextView title = ui.text(title(item), ITEM_TITLE_SIZE, ui.colors.ink(), ITEM_TITLE_WEIGHT);
+        TextView title = ui.text(title(item), AGENDA_ROW_TITLE_SP, ui.colors.ink(), ITEM_TITLE_WEIGHT);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         var deadline = deadlineStatus(item, point);
+        boolean pastHistory = historical(item);
+        boolean timeEmphasis = AgendaVisualLayout.emphasizeTime(pastHistory,
+                deadline == Timeline.DeadlineStatus.URGENT, deadline == Timeline.DeadlineStatus.PAST);
         var date = displayedDeadline(item);
         if (date != null) {
             var timing = DeadlinePresentation.row(date, System.currentTimeMillis(), ZoneId.systemDefault(), deadline == Timeline.DeadlineStatus.URGENT);
-            var line = ui.row();
             var main = ui.column();
             ui.add(main, title, 0);
-            String support = courseTiming(item, status);
-            if (item.demo()) support = support.isEmpty() ? "示例" : support + " · 示例";
-            if (!support.isEmpty()) ui.add(main, ui.text(support, CAPTION_SIZE, ui.colors.muted(), false), 2);
-            ui.weight(line, main);
+            String support = AgendaVisualLayout.join(status, courseAction(item));
+            if (item.demo()) support = AgendaVisualLayout.join(support, "示例");
+            if (!support.isEmpty()) ui.add(main, ui.text(support, AGENDA_META_SP, ui.colors.muted(), false), 4);
+
             var stamp = ui.column();
-            stamp.setPaddingRelative(ui.dp(9), 0, 0, 0);
-            stamp.setGravity(Gravity.END);
-            var time = ui.deadlineText(timing.time(), ITEM_TITLE_SIZE, deadline, historical(item), true);
+            var time = ui.deadlineText(timing.time(), AGENDA_ROW_TIME_SP, deadline, pastHistory, timeEmphasis);
             time.setFontFeatureSettings("tnum");
             ui.add(stamp, time, 0);
-            ui.add(stamp, ui.text(timing.note(), CAPTION_SIZE, ui.colors.muted(), false), 1);
-            line.addView(stamp);
+            if (!timing.note().isEmpty()) ui.add(stamp, ui.text(timing.note(), AGENDA_META_SP, ui.colors.muted(), false), 2);
+            var line = new LinearLayout(this) {
+                @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                    int unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                    stamp.measure(unspecified, unspecified);
+                    // Reserve roughly nine CJK glyphs using the actual font, not a phone-model breakpoint.
+                    int titleReserve = (int) Math.ceil(title.getPaint().measureText("截止日期待处理事项"));
+                    int gap = ui.dp(AGENDA_STAMP_GAP_DP);
+                    boolean inline = MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED
+                            || AgendaVisualLayout.inlineDeadline(MeasureSpec.getSize(widthSpec), titleReserve,
+                                    stamp.getMeasuredWidth(), gap);
+                    setOrientation(inline ? HORIZONTAL : VERTICAL);
+                    stamp.setGravity(inline ? Gravity.END : Gravity.START);
+                    var mainSize = (LayoutParams) main.getLayoutParams();
+                    mainSize.width = inline ? 0 : LayoutParams.MATCH_PARENT;
+                    mainSize.weight = inline ? 1 : 0;
+                    var stampSize = (LayoutParams) stamp.getLayoutParams();
+                    stampSize.setMarginStart(inline ? gap : 0);
+                    stampSize.topMargin = inline ? 0 : ui.dp(6);
+                    super.onMeasure(widthSpec, heightSpec);
+                }
+            };
+            line.addView(main, new LinearLayout.LayoutParams(-1, -2));
+            line.addView(stamp, new LinearLayout.LayoutParams(-2, -2));
             ui.add(container, line, 0);
         } else {
             ui.add(container, title, 0);
             String time = applicationDeadlineConflict(item) ? Timeline.CONFLICTING_DEADLINE : point.scanTime(item.kind(), today, dayFilter == null);
-            String caption = time + (status.isEmpty() || status.equals(time) ? "" : "  ·  " + status) + (item.demo() ? "  ·  示例" : "");
-            boolean important = dateUnconfirmed(item) || deadline == Timeline.DeadlineStatus.URGENT;
-            ui.add(container, ui.deadlineText(courseTiming(item, caption), SUPPORTING_TEXT_SIZE,
-                    deadline, historical(item), important), 3);
+            ui.add(container, ui.deadlineText(time, AGENDA_ROW_TIME_SP, deadline, pastHistory, timeEmphasis), 4);
+            String support = AgendaVisualLayout.join(status.equals(time) ? "" : status, courseAction(item));
+            if (item.demo()) support = AgendaVisualLayout.join(support, "示例");
+            if (!support.isEmpty()) ui.add(container, ui.text(support, AGENDA_META_SP, ui.colors.muted(), false), 2);
         }
         container.setFocusable(true);
         container.setTag(item.id());
@@ -3280,7 +3478,8 @@ public final class MainActivity extends Activity {
             if (CourseMedia.previewable(file)) {
                 String address = file.embedId().isEmpty() ? file.href() : CourseMedia.preview(entry.link(), file);
                 var preview = ui.button("预览", false, () -> {});
-                preview.setOnClickListener(view -> courseMedia.togglePreview(ui, fileView, preview, address, "预览"));
+                preview.setContentDescription(CoursePreviewFeedback.actionDescription("预览", file.name()));
+                preview.setOnClickListener(view -> courseMedia.togglePreview(ui, fileView, preview, address, "预览", file.name()));
                 ui.marginButton(card, preview);
             }
             if (CourseMedia.downloadable(file)) {
@@ -3361,14 +3560,16 @@ public final class MainActivity extends Activity {
         var modelsSection = ui.column();
         ui.add(body, ui.actionRow(settingsJump("通知", sourceSection), settingsJump("规则", rulesSection),
                 settingsJump("设备", devicesSection), settingsJump("模型", modelsSection)), 0);
-        boolean lime = ui.colors == app.easyddl.core.PaperColors.LIME;
-        ui.add(body, ui.actionRow(ui.quietButton("自定义配色", this::editAppearance)), SPACING_SMALL);
-        if (lime || !InterfaceStyle.DEFAULT.equals(ui.style)) {
-            ui.add(body, ui.quietButton("恢复默认外观", () -> {
-                if (restoreDefaultAppearance()) render(true);
-                else toast("暂时无法保存外观。");
-            }), SPACING_SMALL);
-        }
+        if (onboardingActive) {
+            boolean lime = ui.colors == app.easyddl.core.PaperColors.LIME;
+            ui.add(body, ui.actionRow(ui.quietButton("自定义配色", this::editAppearance)), SPACING_SMALL);
+            if (lime || !InterfaceStyle.DEFAULT.equals(ui.style)) {
+                ui.add(body, ui.quietButton("恢复默认外观", () -> {
+                    if (restoreDefaultAppearance()) render(true);
+                    else toast("暂时无法保存外观。");
+                }), SPACING_SMALL);
+            }
+        } else addAppearanceSettings(body);
         ui.add(body, updates.settings(ui), SPACING_LARGE);
         ui.add(body, ui.actionRow(ui.quietButton(Feedback.INVITATION, this::openFeedback)), SPACING_SMALL);
         ui.add(body, sourceSection, SPACING_LARGE);
@@ -3500,6 +3701,65 @@ public final class MainActivity extends Activity {
         ui.add(body, version, SPACING_LARGE);
     }
 
+    private void addAppearanceSettings(LinearLayout body) {
+        ui.add(body, settingsHeading("外观与动效", 17), SPACING_LARGE);
+        var appearance = ui.panel(ui.colors.surface());
+        ui.add(appearance, settingsHeading("应用内过渡动效", BODY_SIZE), 0);
+        boolean motion = ui.style.motion();
+        ui.add(appearance, ui.text(SettingsMotion.status(motion, ValueAnimator.areAnimatorsEnabled()),
+                CAPTION_SIZE, ui.colors.muted(), false), 4);
+        ui.add(appearance, ui.actionRow(ui.button("设置过渡动效", false, this::editSettingsMotion),
+                ui.quietButton("自定义配色", this::editAppearance)), SPACING_SMALL);
+        boolean lime = ui.colors == app.easyddl.core.PaperColors.LIME;
+        if (lime || !InterfaceStyle.DEFAULT.equals(ui.style)) {
+            ui.add(appearance, ui.quietButton("恢复默认外观…", this::confirmDefaultAppearance), SPACING_SMALL);
+        }
+        ui.add(body, appearance, SPACING_SMALL);
+    }
+
+    private void confirmDefaultAppearance() {
+        var dialog = new AlertDialog.Builder(this).setTitle("恢复默认外观？")
+                .setMessage("自定义配色、字号、间距、布局和应用内动效会恢复默认。事项和来源设置不会改变。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("恢复默认", null)
+                .show();
+        ui.styleSettingsDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+            if (!restoreDefaultAppearance()) {
+                toast("暂时无法保存外观。");
+                return;
+            }
+            dialog.dismiss();
+            render(true);
+        });
+    }
+
+    private void editSettingsMotion() {
+        var path = getFilesDir().toPath();
+        var choices = new String[]{SettingsMotion.FOLLOW_SYSTEM, SettingsMotion.REDUCE};
+        var selection = new int[]{InterfaceStyle.read(path).motion() ? 0 : 1};
+        var dialog = new AlertDialog.Builder(this)
+                .setTitle("应用内过渡动效")
+                .setSingleChoiceItems(choices, selection[0], (window, which) -> selection[0] = which)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("保存", null)
+                .show();
+        ui.styleSettingsDialog(dialog);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+            boolean followsSystem = selection[0] == 0;
+            try {
+                SettingsMotion.save(path, followsSystem);
+            } catch (java.io.IOException unavailable) {
+                toast("暂时无法保存动效设置。");
+                return;
+            }
+            dialog.dismiss();
+            ui = new Paper(this);
+            render(true);
+            toast(SettingsMotion.savedStatus(followsSystem, ValueAnimator.areAnimatorsEnabled()));
+        });
+    }
+
     private TextView settingsHeading(String title, int size) {
         var heading = ui.text(title, size, ui.colors.ink(), true);
         ui.heading(heading);
@@ -3512,7 +3772,10 @@ public final class MainActivity extends Activity {
             var bounds = new Rect();
             section.getDrawingRect(bounds);
             scroll.offsetDescendantRectToMyCoords(section, bounds);
-            scroll.smoothScrollTo(0, Math.max(0, bounds.top - ui.dp(SPACING_SMALL)));
+            int position = Math.max(0, bounds.top - ui.dp(SPACING_SMALL));
+            if (SettingsMotion.enabled(ui.style.motion(), ValueAnimator.areAnimatorsEnabled()))
+                scroll.smoothScrollTo(0, position);
+            else scroll.scrollTo(0, position);
         });
     }
 
@@ -3727,11 +3990,15 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code != REMINDER_PERMISSION) return;
-        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
-        if (granted) {
-            Reminders.schedule(this);
-            toast("提醒通知已开启");
-        } else toast("通知权限未开启，可在系统设置中允许。");
+        // A granted runtime permission does not reopen notifications disabled at app/channel level.
+        var state = Reminders.notificationState(this);
+        Reminders.schedule(this);
+        toast(switch (state) {
+            case ALLOWED -> "提醒通知已开启";
+            case PERMISSION_DENIED -> "通知权限未开启，可在系统设置中允许。";
+            case APP_DISABLED -> "系统已关闭 EasyDDL 的通知，请在系统设置中开启。";
+            case CHANNEL_DISABLED -> "「事项提醒」频道已关闭，请在系统设置中开启。";
+        });
         if (settingsOpen) render(true);
     }
 
@@ -3804,7 +4071,7 @@ public final class MainActivity extends Activity {
         cancelIntakeRequest();
         intakeConversation.clear();
         intakeFollowUp = null;
-        intakeDraft = "";
+        clearIntakeDraft();
         intakeMessage = "";
         intakePreview = null;
         intakeActions = List.of();
@@ -3821,6 +4088,7 @@ public final class MainActivity extends Activity {
     private void intake(LinearLayout body) {
         intakeExampleOptions = null;
         intakePreviewCard = null;
+        intakePreviewRegion = null;
         if (intakeFollowUp != null && !intakeConversation.isEmpty()) {
             var current = intakeFollowUp.current(this, preferences, courses, notificationSourcesConfigured(preferences.rule()));
             intakeConversation.reply(current.text());
@@ -3861,6 +4129,8 @@ public final class MainActivity extends Activity {
             ui.add(body, choices, SPACING_SMALL);
         }
         if (preview != null) {
+            var region = ui.column();
+            intakePreviewRegion = region;
             var card = ui.panel(ui.colors.surface());
             intakePreviewCard = card;
             boolean compact = getResources().getConfiguration().screenHeightDp < 480;
@@ -3878,8 +4148,9 @@ public final class MainActivity extends Activity {
             }
             actions.addView(ui.quietButton("继续调整", () -> adjustIntakePreview(true)));
             actions.addView(ui.button("应用规则", true, () -> {
-                if (intakePreview != preview) return;
+                if (!IntakeComposeDraft.canApplyPreview(intakePreview, preview, intakeDraft, preview.sourceText())) return;
                 intakePreview = null;
+                clearIntakeDraft();
                 applyingIntakePreview = true;
                 intakeReply("正在应用规则…", List.of());
                 preview.apply().run();
@@ -3887,8 +4158,9 @@ public final class MainActivity extends Activity {
             ui.add(card, actions, compact ? 0 : SPACING_SMALL);
             if (preview.overview() != null) ui.add(card, detail, 0);
             if (preview.overview() == null) addIntakeRules(card, preview.sections(), preview.examples());
-            ui.add(body, card, SPACING_MEDIUM);
-            addIntakeSamples(body, preview.examples());
+            ui.add(region, card, 0);
+            addIntakeSamples(region, preview.examples());
+            ui.add(body, region, SPACING_MEDIUM);
         }
     }
 
@@ -4004,7 +4276,12 @@ public final class MainActivity extends Activity {
         input.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                if (intakeEditor != input) return;
                 intakeDraft = text.toString();
+                if (!fillingIntakeEditor) localIntakeDraft.edited(intakeDraft);
+                if (intakePreview != null && !intakeDraft.equals(intakePreview.sourceText())) {
+                    withdrawIntakePreview();
+                }
                 enabled.run();
             }
             @Override public void afterTextChanged(Editable text) {}
@@ -4016,7 +4293,12 @@ public final class MainActivity extends Activity {
     private void fillIntake(String text) {
         var editor = intakeEditor;
         if (editor != null && editor.isEnabled()) {
-            editor.setText(text);
+            fillingIntakeEditor = true;
+            try {
+                editor.setText(text);
+            } finally {
+                fillingIntakeEditor = false;
+            }
             editor.setSelection(editor.length());
             editor.requestFocus();
         }
@@ -4100,6 +4382,11 @@ public final class MainActivity extends Activity {
         ui.add(body, card, 9);
     }
 
+    private void clearIntakeDraft() {
+        intakeDraft = "";
+        localIntakeDraft.discard();
+    }
+
     private void submitIntake(EditText input, boolean remote) {
         if (intakeRequest != null || intakeCampus != null || applyingIntakePreview) return;
         String phrase = input.getText().toString().strip();
@@ -4114,7 +4401,7 @@ public final class MainActivity extends Activity {
             intakeConversation.send(phrase);
             intakeFollowUp = null;
             intakeReplyExpected = true;
-            intakeDraft = "";
+            clearIntakeDraft();
             intakeMessage = "";
             intakeNeedsModel = false;
             intakeActions = List.of();
@@ -6652,7 +6939,14 @@ public final class MainActivity extends Activity {
         var examples = stopping || plan.adjustment() != null ? null : new IntakeExamples(plan.before().intake(), plan.before().feeds(),
                 setup == null ? plan.before().intake() : setup.rule(), setup == null ? plan.before().feeds() : setup.feeds(), apps);
         if (intakePage() && sample == null && original == null) {
-            intakePreview = new IntakePreview(overview, List.copyOf(sections), examples, () -> applyIntakePlan(plan, setup, course, apps));
+            // A plan in this composer is not applied yet. Keep the submitted user text
+            // as its draft until confirmation, even if the user briefly changes pages.
+            if (intakeReplyExpected && !intakeConversation.latestMessage().isBlank()) {
+                intakeDraft = intakeConversation.latestMessage();
+                localIntakeDraft.edited(intakeDraft);
+            }
+            intakePreview = new IntakePreview(intakeDraft, overview, List.copyOf(sections), examples,
+                    () -> applyIntakePlan(plan, setup, course, apps));
             intakeReply(INTAKE_PREVIEW_READY, List.of());
             revealIntakePreview();
             return;
@@ -7235,14 +7529,23 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void adjustIntakePreview(boolean focus) {
+    private void withdrawIntakePreview() {
         if (intakePreview == null) return;
         intakePreview = null;
-        intakeDraft = intakeConversation.latestMessage();
+        if (intakePreviewRegion != null) intakePreviewRegion.setVisibility(View.GONE);
+        intakePreviewCard = null;
+        intakePreviewRegion = null;
         intakeConversation.withdrawPreview(INTAKE_PREVIEW_READY);
         intakeReplyExpected = false;
-        intakeMessage = "";
-        render(true);
+        if (INTAKE_PREVIEW_READY.equals(intakeMessage)) intakeMessage = "";
+    }
+
+    private void adjustIntakePreview(boolean focus) {
+        if (intakePreview == null) return;
+        withdrawIntakePreview();
+        // The review omits the composer. Restore it when leaving that layout,
+        // but preserve the existing editor, cursor and keyboard when already editing.
+        if (intakeEditor == null) render(true);
         if (focus && intakeEditor != null) intakeEditor.requestFocus();
     }
 

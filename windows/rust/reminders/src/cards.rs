@@ -20,6 +20,8 @@ pub struct CardRow {
     pub id: i64,
     pub evidence_key: String,
     pub title: String,
+    pub course: String,
+    pub all_day: bool,
     pub kind: String,
     pub deadline: Date,
     pub deadline_label: String,
@@ -149,6 +151,11 @@ fn collect_rows(inbox: &Inbox, now: i64, limit: usize) -> Vec<CardRow> {
         rows.push(CardRow {
             id: item.id,
             evidence_key: key.to_owned(),
+            course: easyddl_ingest::course_caption(item, &display.title)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            all_day: easyddl_dates::all_day(item).is_some(),
             title,
             kind: item.kind.clone(),
             deadline,

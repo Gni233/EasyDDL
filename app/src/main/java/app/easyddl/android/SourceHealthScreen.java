@@ -2,6 +2,8 @@ package app.easyddl.android;
 
 import android.content.Context;
 import android.view.Gravity;
+import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.LinearLayout;
 import app.easyddl.core.AgendaSource;
 import app.easyddl.core.CourseLinks;
@@ -254,9 +256,12 @@ final class SourceHealthScreen {
         ui.marginButton(links, ui.quietButton("设置", actions.onSettings()));
         ui.add(body, links, 0);
         if (!feedback.isEmpty()) {
+            var summary = ui.text("本次来源检查", SECTION_SIZE, ui.colors.ink(), true);
+            ui.heading(summary);
+            ui.add(body, summary, 7);
             var result = ui.text(feedback, 12, ui.colors.muted(), false);
             result.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            ui.add(body, result, 7);
+            ui.add(body, result, 3);
         }
         if (view.saveFailures() > 0) {
             var warning = ui.text("最近有 " + view.saveFailures() + " 条通知未能保存，请检查本机存储空间后重试。",
@@ -277,12 +282,11 @@ final class SourceHealthScreen {
         boolean wide = configuration.screenWidthDp >= 620 && configuration.fontScale < 1.25f;
         var second = wide ? first : ui.row();
         second.setGravity(Gravity.TOP);
-        stat(ui, second, week(statistics, statistics.weekOriginals()), "本周收录原文");
-        stat(ui, second, week(statistics, statistics.weekNewItems()), "本周新增事项");
+        weekStat(ui, second, statistics, statistics.weekOriginals(), "本周收录原文");
+        weekStat(ui, second, statistics, statistics.weekNewItems(), "本周本机新增");
         if (!wide) ui.add(overview, second, SPACING_MEDIUM);
-        if (!statistics.weekCoverageComplete()) ui.add(overview,
-                ui.text(statistics.trackingStartedAt() == 0 ? "本周收录时间待记录" : "本周仅统计已有时间记录的收录",
-                        12, ui.colors.muted(), false), 5);
+        ui.add(overview, ui.text(SourceCheckSummary.weeklyScope(statistics.weekCoverageComplete(),
+                statistics.trackingStartedAt() > 0, statistics.weekNewItems()), 12, ui.colors.muted(), false), 5);
         ui.add(body, overview, SPACING_SMALL);
 
         if (view.rows().isEmpty()) {
@@ -299,23 +303,48 @@ final class SourceHealthScreen {
     }
 
     private static void stat(Paper ui, LinearLayout row, String value, String label) {
+        stat(ui, row, value, label, "");
+    }
+
+    private static void stat(Paper ui, LinearLayout row, String value, String label, String spokenValue) {
         var view = ui.column();
+        groupForScreenReader(view);
         var number = ui.text(value, DEADLINE_TIME_SIZE, ui.colors.ink(), true);
         number.setFontFeatureSettings("tnum");
+        if (!spokenValue.isEmpty()) {
+            number.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo node) {
+                    super.onInitializeAccessibilityNodeInfo(host, node);
+                    // Keep the visual symbol and expose its meaning, not a guessed numeric total.
+                    node.setText(spokenValue);
+                }
+            });
+        }
         ui.add(view, number, 0);
         ui.add(view, ui.text(label, CAPTION_SIZE, ui.colors.muted(), false), 1);
         ui.weight(row, view);
     }
 
-    private static String week(SourceStatistics.Snapshot statistics, int count) {
+    private static void weekStat(Paper ui, LinearLayout row, SourceStatistics.Snapshot statistics, int count, String label) {
         String value = java.text.NumberFormat.getIntegerInstance().format(count);
-        return statistics.weekCoverageComplete() ? value : count == 0 ? "—" : "≥ " + value;
+        boolean complete = statistics.weekCoverageComplete();
+        String visible = complete ? value : count == 0 ? "—" : "≥ " + value;
+        String spoken = SourceCheckSummary.weeklyValueSpeech(complete, statistics.trackingStartedAt() > 0, count, value);
+        stat(ui, row, visible, label, spoken);
+    }
+
+    private static void groupForScreenReader(LinearLayout view) {
+        // Groups contain text only; recovery and course actions remain separate focus targets.
+        if (android.os.Build.VERSION.SDK_INT >= 28) view.setScreenReaderFocusable(true);
+        else view.setFocusable(true);
     }
 
     private static void addSource(Paper ui, LinearLayout body, Row row, SourceStatistics.SourceSummary statistics, boolean tracked,
                                   int deadlineGaps, Actions actions) {
         var card = ui.column();
         card.setPadding(0, ui.dp(SPACING_SMALL), 0, ui.dp(SPACING_SMALL));
+        var details = ui.column();
+        groupForScreenReader(details);
         var title = ui.row();
         var name = ui.text(row.label(), 16, ui.colors.ink(), true);
         name.setMaxLines(2);
@@ -339,14 +368,15 @@ final class SourceHealthScreen {
             ui.weight(title, name);
             ui.marginButton(title, status);
         }
-        ui.add(card, title, 0);
+        ui.add(details, title, 0);
         String coverage = row.coverage().isEmpty() ? row.type() : row.type() + " · " + row.coverage();
-        ui.add(card, ui.text(coverage, 13, ui.colors.muted(), false), 3);
+        ui.add(details, ui.text(coverage, 13, ui.colors.muted(), false), 3);
         long success = row.connection().lastSuccessAt();
-        if (success > 0) ui.add(card, ui.text("最近成功 · " + Reminders.date(success), 12, ui.colors.muted(), false), 3);
+        if (success > 0) ui.add(details, ui.text("最近成功 · " + Reminders.date(success), 12, ui.colors.muted(), false), 3);
         if (tracked && statistics != null && statistics.totalOriginals() > 0) {
-            ui.add(card, ui.text("近 7 天已记录 " + statistics.totalOriginals() + " 条", 12, ui.colors.muted(), false), 3);
+            ui.add(details, ui.text("近 7 天已记录 " + statistics.totalOriginals() + " 条", 12, ui.colors.muted(), false), 3);
         }
+        ui.add(card, details, 0);
         if (row.recovery() != null) {
             var button = ui.quietButton(row.recovery().caption(), () -> actions.onRecover().accept(row));
             button.setContentDescription(row.recovery().caption() + " · " + row.label());

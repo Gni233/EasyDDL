@@ -107,27 +107,33 @@ public final class CoursePageActivity extends Activity {
         var ui = new Paper(this);
         var root = ui.column();
         root.setBackgroundColor(ui.colors.paper());
-        var bar = ui.row();
-        bar.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
-        bar.addView(ui.button("返回", false, draft == null ? this::onBackPressed : () -> draft.confirmLeave(this::finish)));
+        var navigation = ui.row();
+        var back = ui.button("返回", false, draft == null ? this::onBackPressed : () -> draft.confirmLeave(this::finish));
+        navigation.addView(back);
         heading = ui.text("课程平台", 16, ui.colors.ink(), true);
-        heading.setPadding(ui.dp(11), 0, 0, 0);
-        heading.setSingleLine(true);
+        heading.setPaddingRelative(ui.dp(11), 0, 0, 0);
+        heading.setMaxLines(2);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        ui.weight(bar, heading);
+        ui.heading(heading);
+        ui.weight(navigation, heading);
         String sync = notice != null ? "核对作业" : connecting ? "同步课程" : assignmentKey != null ? "核对提交状态" : "收录本页";
-        if (provider.active()) ui.marginButton(bar, ui.button(sync, true, () -> {
+        var action = provider.active() ? ui.button(sync, true, () -> {
             if (connecting || assignmentKey != null) startDiscovery(true);
             else if (recoveryScope == null) importPage(true);
-        }));
+        }) : null;
+        var bar = new CoursePageActionLane(this, navigation, action, ui.dp(8), () ->
+                CoursePageActionLane.naturalWidth(back) + heading.getPaddingStart()
+                        + (int) Math.ceil(heading.getPaint().measureText("课程平台标题")));
+        bar.setPaddingRelative(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
         ui.add(root, bar, 0);
         ui.line(root, 0);
-        entryProblem = ui.row();
-        entryProblem.setPadding(ui.dp(13), ui.dp(5), ui.dp(11), ui.dp(5));
         entryMessage = ui.text("", 13, ui.colors.ink(), false);
-        ui.weight(entryProblem, entryMessage);
-        ui.marginButton(entryProblem, ui.button("重新打开", false,
-                draft == null ? this::retryEntry : () -> draft.confirmLeave(this::retryEntry)));
+        entryMessage.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        var retryEntry = ui.button("重新打开", false,
+                draft == null ? this::retryEntry : () -> draft.confirmLeave(this::retryEntry));
+        entryProblem = new CoursePageActionLane(this, entryMessage, retryEntry, ui.dp(8), () ->
+                (int) Math.ceil(entryMessage.getPaint().measureText("课程页面暂时无法打开，请重试。")));
+        entryProblem.setPaddingRelative(ui.dp(13), ui.dp(5), ui.dp(11), ui.dp(5));
         entryProblem.setVisibility(View.GONE);
         ui.add(root, entryProblem, 0);
         page = new WebView(this);

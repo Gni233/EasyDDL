@@ -1,5 +1,31 @@
 use super::*;
 const NARROW: f32 = 708.;
+
+fn row_columns(tile: Rect, metadata: f32) -> (f32, f32, f32, f32) {
+    let left = tile.x + 12.;
+    let right = tile.right() - 12.;
+    let width = metadata.min((tile.w * 0.43 - 15.).max(0.));
+    let text_left = right - width;
+    let dot = text_left - 9.;
+    let title_width = (dot - 13. - left).max(1.);
+    (left, title_width, text_left, dot)
+}
+
+fn search_slot(header: Rect, start: f32, boundary: f32, y: f32, consumed: &mut f32) -> Rect {
+    let available = boundary - start - 10.;
+    if available >= 100. {
+        return rect(start, y - 2., available.min(400.), 38.);
+    }
+    // A native edit must have its own space instead of painting over a button.
+    let field = rect(
+        header.x,
+        header.y + *consumed + 3.,
+        header.w.min(400.),
+        38.,
+    );
+    *consumed += 46.;
+    field
+}
 pub(super) fn tile(s: &Ui<'_>, b: Rect) {
     let r = s.rad(16.);
     s.c.fill(b, r, s.p.surface);
@@ -205,8 +231,7 @@ impl Agenda {
             start += 40.;
         }
         if let Some(search) = &self.search {
-            let w = (x - start - 10.).clamp(100., 400.);
-            let box1 = rect(start, y - 2., w, 38.);
+            let box1 = search_slot(b, start, x, y, &mut consumed);
             let mut edit = field(SEARCH, Kind::Line, "搜索事项", search);
             edit.hint = "搜索事项或原文".into();
             s.input_box(box1, edit);
@@ -332,6 +357,11 @@ impl Agenda {
                 );
             }
         }
+        // Keep the metadata lane and marker at a common x across visible rows.
+        let metadata = s
+            .text_width("约 23:59", 13., 600)
+            .max(s.text_width("2026-12-31", 13., 600))
+            .max(s.text_width("还剩 23 小时 59 分", 12., 400));
         let begin = ((b.y - start) / step).floor().max(0.) as usize;
         for (index, id) in self.ids.iter().enumerate().skip(begin) {
             let y = start + step * index as f32;
@@ -367,19 +397,15 @@ impl Agenda {
             } else {
                 p.body
             };
-            let weight = if selected { 650 } else { 500 };
-            let right = tile.right() - 12.;
-            let time = s.text_width(&row.caption, 14., 600);
-            let note = s.text_width(&row.note, 12., 400);
-            let tw = time.max(note).min(tile.w * 0.44);
-            let name_width = (tile.w - tw - 44.).max(1.);
+            let weight = if selected { 650 } else { 550 };
+            let (leading, name_width, date_left, dot) = row_columns(tile, metadata);
+            let date_width = tile.right() - 12. - date_left;
             let line = s.sz(20.);
             let center = tile.cy();
-            let leading = tile.x + 12.;
             let title = rect(leading, center - line - 1., name_width, line + 2.);
-            let first = rect(right - tw, center - line - 1., tw + 1., line + 2.);
-            let second = rect(right - tw, center + 1., tw + 1., line);
-            let size = s.sz(14.);
+            let first = rect(date_left, center - line - 1., date_width, line + 2.);
+            let second = rect(date_left, center + 1., date_width, line);
+            let size = s.sz(15.);
             if row.subject.is_empty() && s.c.measure(&row.title, size, weight) > name_width {
                 s.c.paragraph(
                     rect(leading, center - line, name_width, line * 2.),
@@ -415,21 +441,25 @@ impl Agenda {
                     );
                 }
             }
-            let ink = if row.status == DeadlineStatus::Urgent && !muted {
-                p.urgent_text
-            } else {
-                main
-            };
+            let urgent = row.status == DeadlineStatus::Urgent && !muted;
+            let ink = if urgent { p.urgent_text } else { main };
             let shift = if row.note.is_empty() { line * 0.48 } else { 0. };
             let time_box = first.shift(0., shift);
             s.dot(
-                right - time.min(tw) - 9.,
+                dot,
                 time_box.cy(),
                 3.6,
                 row.status,
                 muted,
             );
-            s.c.text(time_box, &row.caption, s.sz(14.), 600, ink, Align::Right);
+            s.c.text(
+                time_box,
+                &row.caption,
+                s.sz(13.),
+                if urgent { 600 } else { 500 },
+                ink,
+                Align::Right,
+            );
             s.c.text(second, &row.note, s.sz(12.), 400, p.muted, Align::Right);
             s.focus_ring(tile, v, r);
         }
@@ -474,5 +504,35 @@ impl Agenda {
             "先看示例",
             Tone::Subtle,
         );
+    }
+}
+
+#[cfg(test)]
+mod proportion_tests {
+    use super::*;
+
+    #[test]
+    fn date_lane_leaves_title_and_status_dot_separate_at_narrow_widths() {
+        for width in [220., 296., 520.] {
+            let tile = rect(18., 0., width, 58.);
+            let (left, title, metadata, dot) = row_columns(tile, 144.);
+            assert!(title >= width * 0.42, "{width}: {title}");
+            assert!((dot - (left + title) - 13.).abs() < 0.01);
+            assert!((metadata - dot - 9.).abs() < 0.01);
+            assert!(metadata < tile.right() - 12.);
+        }
+    }
+
+    #[test]
+    fn search_field_moves_to_its_own_row_before_overlapping_controls() {
+        let header = rect(12., 0., 320., 56.);
+        let mut consumed = 107.;
+        let narrow = search_slot(header, 52., 145., 11., &mut consumed);
+        assert_eq!((narrow.x, narrow.y, narrow.w), (12., 110., 320.));
+        assert!(narrow.bottom() <= consumed);
+        let mut consumed = 56.;
+        let wide = search_slot(header, 52., 240., 11., &mut consumed);
+        assert_eq!(wide.right(), 230.);
+        assert_eq!(consumed, 56.);
     }
 }

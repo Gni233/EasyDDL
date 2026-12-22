@@ -23,6 +23,7 @@
         android:autoSizeMaxTextSize="12sp"
         android:autoSizeStepGranularity="1dp"
         android:gravity="center_vertical"
+        android:ellipsize="end"
         android:includeFontPadding="false"
         android:maxLines="1"
         android:text="@string/deadline_widget_empty"
@@ -32,6 +33,7 @@
     <include
         layout="@layout/deadline_widget_row"
         android:layout_width="match_parent"
-        android:layout_height="24dp"
+        android:layout_height="0dp"
+        android:layout_weight="1"
         android:visibility="gone" />
 </LinearLayout>

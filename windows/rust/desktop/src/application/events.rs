@@ -128,9 +128,13 @@ impl App {
                         .is_some_and(|w| w.view.editor.is_some())
                     {
                         self.pending_answer = None;
-                        self.focus_next = Some((answer_field(id), false));
-                        if self.agenda.narrow {
-                            self.input.scroll(READER).bottom();
+                        // A late detail event must not steal the focus request
+                        // of a dialog or move the reader behind a modal.
+                        if !self.modal() {
+                            self.focus_next = Some((answer_field(id), false));
+                            if self.agenda.narrow {
+                                self.input.scroll(READER).bottom();
+                            }
                         }
                     } else if self.agenda.work.as_ref().is_some_and(|w| !w.loading) {
                         self.pending_answer = None;
@@ -149,7 +153,7 @@ impl App {
                     self.show(Dialog::new(
                         "提交作业",
                         format!(
-                            "「{}」\n\n{preview}\n\n确认后发送到课程平台，提交结果以平台回执为准。",
+                            "「{}」\n\n{preview}",
                             self.agenda.selected_title()
                         ),
                         Intent::Submit(id, revision),
@@ -163,8 +167,8 @@ impl App {
                 self.intake.receive(t);
             }
             Event::Dashboard(mut d) => {
-                // Both the main overview and the setup view keep this in the header.
-                d.controls.retain(|b| !matches!(b.action, Source::CheckAll));
+                // Keep the CheckAll capability for the source header. The setup
+                // list hides its duplicate without changing control indices.
                 if !self.welcome.notification_edition && !d.notification_ready {
                     d.controls
                         .retain(|b| !matches!(b.action, Source::EnableNotifications));

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     placement::Scale,
     render::Frame,
-    view::{Action, Hit, Interaction},
+    view::{Action, Hit, Interaction, HEADER, MAIN_LINE, ROW},
 };
 use std::{
     cell::Cell,
@@ -66,8 +66,13 @@ fn rows() -> Vec<CardRow> {
         id: (index + 1) as i64,
         evidence_key: format!("synthetic-{index}"),
         title: title.into(),
+        course: if index == 0 { "离散数学".into() } else { String::new() },
+        all_day: false,
         kind: "HOMEWORK".into(),
-        deadline: easyddl_dates::Date::date_only("2026-12-12".parse().unwrap()),
+        deadline: easyddl_dates::Date {
+            time: Some(1797105600000),
+            ..easyddl_dates::Date::date_only("2026-12-12".parse().unwrap())
+        },
         deadline_label: date.into(),
         urgent: true,
         can_submit: index != 1,
@@ -322,10 +327,10 @@ fn native_keyboard_pointer_and_label_routing() {
         assert_eq!(render::RENDERS.get(), idle + 1);
         let first = button(hwnd, Action::Summary(0));
         let arrow = button(hwnd, Action::Submission(0));
-        assert!(label(first).contains("关系与等价类练习，今天 20:00，打开事项摘要"));
+        assert!(label(first).contains("关系与等价类练习，课程：离散数学，截止：今天 20:00，打开事项摘要"));
         assert!(label(arrow).starts_with("打开提交页"));
         let close = button(hwnd, Action::Close);
-        assert_eq!(label(close), "关闭最近DDL");
+        assert_eq!(label(close), "关闭桌面卡片");
         card.focus().unwrap();
         assert_eq!(unsafe { GetFocus() }, first);
         send(first, WM_KEYDOWN, VK_TAB as usize, 1);
@@ -383,7 +388,7 @@ fn native_keyboard_pointer_and_label_routing() {
         );
         card.update(&[], "ignored", Theme::LIGHT).unwrap();
         let open = button(hwnd, Action::Open);
-        assert!(label(open).contains("暂无即将截止的事项"));
+        assert!(label(open).contains("暂无可显示的近期事项，打开事项列表"));
         send(open, BM_CLICK, 0, 0);
         assert_eq!(drain(&mut card), [CardEvent::OpenAgenda]);
         send(close, BM_CLICK, 0, 0);
@@ -653,14 +658,14 @@ fn render_live_text_smooth_edges_and_inset_dividers() {
                         pixels[width * (height - 1 - i) + px(150)]
                     );
                 }
-                for y in [79, 119] {
+                for y in [HEADER + ROW - 1, HEADER + ROW * 2 - 1] {
                     let line = (px(y - 1)..=px(y + 1))
                         .find(|&row| pixels[row * width + px(100)] & 0xffffff != theme.surface)
                         .expect("visible separator");
                     assert_eq!(pixels[line * width + px(10)] & 0xffffff, theme.surface);
                     assert_eq!(pixels[line * width + px(302)] & 0xffffff, theme.surface);
                 }
-                for y in [58, 98, 138] {
+                for y in (0..3).map(|i| HEADER + ROW * i + 17) {
                     let band = (px(y - 9)..px(y + 10))
                         .map(|line| &pixels[line * width..(line + 1) * width]);
                     assert!(band.clone().any(|line| line[px(19)..px(198)]
@@ -737,5 +742,167 @@ fn render_live_text_smooth_edges_and_inset_dividers() {
         let empty = Layout::new(layout.scale, 0);
         let frame = Frame::render(&View::default(), empty, Interaction::default(), false).unwrap();
         preview("card-light-empty", empty, false, frame.pixels());
+    });
+}
+
+#[test]
+fn card_access_distinguishes_pending_time_from_a_timed_deadline() {
+    let mut rows = rows();
+    rows[0].deadline_label = "明天".into();
+    rows[0].deadline.time = None;
+    let name = Action::Summary(0).name(&rows);
+    assert!(name.contains("课程：离散数学，截止：明天，时刻待确认"));
+    assert!(!name.contains("23:59"));
+    rows[0].all_day = true;
+    let all_day = Action::Summary(0).name(&rows);
+    assert!(all_day.contains("截止：明天，全天"));
+    assert!(!all_day.contains("时刻待确认"));
+    let exact = Action::Summary(1).name(&rows);
+    assert!(exact.contains("截止：今天 21:30"));
+    assert!(!exact.contains("时刻待确认"));
+}
+
+#[test]
+fn card_two_line_content_is_rendered_in_separate_columns_at_large_dpi() {
+    isolated(|| {
+        for dpi in [120, 192, 288] {
+            let layout = Layout::new(Scale::new(dpi), 1);
+            let mut base = rows();
+            base.truncate(1);
+            base[0].deadline_label = "明天".into();
+            base[0].deadline.time = None;
+            let theme = Theme {
+                text: 120,
+                ..Theme::DARK
+            };
+            let render = |rows: Vec<CardRow>| {
+                Frame::render(
+                    &View { rows: rows.into(), theme, countdown: String::new() },
+                    layout,
+                    Interaction::default(),
+                    false,
+                )
+                .unwrap()
+            };
+            let both = render(base.clone());
+            let mut no_course = base.clone();
+            no_course[0].course.clear();
+            let without_course = render(no_course);
+            let mut all_day = base;
+            all_day[0].all_day = true;
+            let all_day = render(all_day);
+            let px = |n| layout.scale.px(n) as usize;
+            let width = layout.width() as usize;
+            let top = HEADER + MAIN_LINE as i32;
+            let region = |frame: &Frame, x0, x1| {
+                let mut pixels = Vec::new();
+                let raw = frame.pixels();
+                for y in px(top)..px(HEADER + ROW - 3) {
+                    pixels.extend_from_slice(&raw[y * width + px(x0)..y * width + px(x1)]);
+                }
+                pixels
+            };
+            assert_ne!(region(&both, 18, 135), region(&without_course, 18, 135));
+            assert_ne!(region(&both, 195, 269), region(&all_day, 195, 269));
+            // The deadline-state label stays on the right: it can't replace the course.
+            assert_eq!(region(&both, 18, 135), region(&all_day, 18, 135));
+        }
+    });
+}
+
+#[test]
+fn layered_card_uses_current_custom_colors_even_when_system_mode_changes() {
+    use easyddl_appearance::{CustomAppearance, DesktopAppearance, InterfaceStyle};
+
+    isolated(|| {
+        let dir = Temp::new();
+        let mode = DesktopAppearance::System;
+        mode.save(&dir.0).unwrap();
+        let rows = rows();
+        let mut card = DesktopCard::new(&dir.0, 0);
+        card.set_enabled(true).unwrap();
+
+        for (system_dark, colors) in [
+            (false, CustomAppearance::from(easyddl_appearance::DARK)),
+            (true, CustomAppearance::from(easyddl_appearance::LIGHT)),
+        ] {
+            let style = InterfaceStyle {
+                colors: Some(colors),
+                text: 120,
+                ..InterfaceStyle::default()
+            };
+            style.save(&dir.0).unwrap();
+            let theme = easyddl_appearance::Theme::try_read(&dir.0, system_dark).unwrap();
+            assert_eq!(theme.style, style);
+            assert_eq!(theme.mode, mode);
+            card.update(&rows, "1小时", (&theme).into()).unwrap();
+            let hwnd = card.hwnd() as HWND;
+            send(hwnd, WM_THEMECHANGED, 0, 0);
+            send(hwnd, WM_DISPLAYCHANGE, 0, 0);
+            drain(&mut card);
+            let layout = card.window.as_ref().unwrap().input.layout.get();
+            let actual = Frame::print_fixture(hwnd, layout);
+            let px = |n| layout.scale.px(n) as usize;
+            let width = layout.width() as usize;
+            let color = actual.pixels()[px(29) * width + px(250)] & 0xffffff;
+            let expected = if easyddl_osbridge::high_contrast() {
+                use windows_sys::Win32::Graphics::Gdi::{GetSysColor, COLOR_WINDOW};
+                unsafe { GetSysColor(COLOR_WINDOW) }.swap_bytes() >> 8
+            } else {
+                theme.palette.surface
+            };
+            assert_eq!(color, expected);
+        }
+        drop(card);
+        fs::remove_file(dir.0.join("appearance.preference")).unwrap();
+        fs::remove_file(dir.0.join("interface-style.json")).unwrap();
+    });
+}
+
+#[test]
+fn keyboard_focus_tracks_empty_action_and_never_reuses_a_disappearing_row() {
+    isolated(|| {
+        use Action::{Open, Submission, Summary};
+        let dir = Temp::new();
+        let mut filler = rows();
+        let first = filler.remove(0);
+        let replacement = filler.remove(0);
+        let mut card = DesktopCard::new(&dir.0, 0);
+        card.update(std::slice::from_ref(&first), "1小时", Theme::LIGHT)
+            .unwrap();
+        card.set_enabled(true).unwrap();
+        drain(&mut card);
+        let hwnd = card.hwnd() as HWND;
+        let summary = button(hwnd, Summary(0));
+        let submission = button(hwnd, Submission(0));
+        // The empty-state control exists, but must not be reachable with a row.
+        let empty_hwnd = unsafe { GetDlgItem(hwnd, Open.id()) };
+        assert!(!empty_hwnd.is_null());
+        assert_eq!(unsafe { IsWindowVisible(empty_hwnd) }, 0);
+        card.focus().unwrap();
+        assert_eq!(unsafe { GetFocus() }, summary);
+        send(summary, WM_KEYDOWN, VK_RIGHT as usize, 1);
+        assert_eq!(unsafe { GetFocus() }, submission);
+
+        // A refresh can remove the last eligible row while the user is
+        // focused on its secondary action. No press may act on its old item.
+        card.update(&[], "", Theme::LIGHT).unwrap();
+        let empty = button(hwnd, Open);
+        assert_eq!(empty, empty_hwnd);
+        assert_eq!(unsafe { GetFocus() }, empty);
+        assert_eq!(unsafe { IsWindowVisible(submission) }, 0);
+        send(submission, BM_CLICK, 0, 0);
+        assert!(drain(&mut card).is_empty());
+        send(empty, WM_KEYDOWN, VK_RETURN as usize, 1);
+        assert_eq!(drain(&mut card), [CardEvent::OpenAgenda]);
+
+        // A later sync makes one new item eligible. The focus changes to
+        // its summary and the delivered reference must name that item.
+        card.update(std::slice::from_ref(&replacement), "2小时", Theme::LIGHT)
+            .unwrap();
+        assert_eq!(unsafe { GetFocus() }, summary);
+        assert_eq!(unsafe { IsWindowVisible(empty) }, 0);
+        send(summary, WM_KEYDOWN, VK_RETURN as usize, 1);
+        assert_eq!(drain(&mut card), [CardEvent::Summary(replacement)]);
     });
 }

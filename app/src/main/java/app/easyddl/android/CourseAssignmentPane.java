@@ -55,6 +55,7 @@ final class CourseAssignmentPane {
     private final LinearLayout surface;
     private final LinearLayout feedback;
     private final TextView message;
+    private final TextView draftNotice;
     private final LinearLayout feedbackActions;
     private final Button retry;
     private Runnable retryAction;
@@ -108,23 +109,29 @@ final class CourseAssignmentPane {
         receiptListScript = readAsset("chaoxing-assignments.js");
 
         surface = ui.column();
-        feedback = ui.column();
-        feedback.setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(10));
+        feedback = ui.panel(ui.colors.surface());
         message = ui.text("", 13, ui.colors.muted(), false);
-        inline = new CourseInlineDraftEditor(host, drafts, itemId, address, main, text -> show(text, false));
+        draftNotice = ui.text("", 13, ui.colors.muted(), false);
+        draftNotice.setPaddingRelative(ui.dp(16), ui.dp(5), ui.dp(16), ui.dp(7));
+        draftNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        draftNotice.setVisibility(View.GONE);
+        // Draft-channel errors are independent from the page error/action. Never hide an
+        // attachment retry because a later local draft message arrived.
+        inline = new CourseInlineDraftEditor(host, drafts, itemId, address, main, this::showDraftNotice);
         message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         ui.add(feedback, message, 0);
-        retry = ui.button("重试", false, view -> {
+        retry = ui.button("重试草稿和附件", true, view -> {
             var action = retryAction;
             if (action != null) action.run();
         });
         retry.setVisibility(View.GONE);
         feedbackActions = ui.actionRow(
-                ui.button("重新打开", false, () -> confirmLeave(this::open)),
                 retry,
-                ui.button("登录课程平台", false, () -> confirmLeave(this::login)));
-        ui.add(feedback, feedbackActions, 2);
+                ui.button("重新打开", false, () -> confirmLeave(this::open)),
+                ui.quietButton("登录课程平台", () -> confirmLeave(this::login)));
+        ui.add(feedback, feedbackActions, 6);
         ui.add(surface, feedback, 0);
+        ui.add(surface, draftNotice, 0);
         open();
     }
 
@@ -332,6 +339,7 @@ final class CourseAssignmentPane {
                 if (!owns(view)) return;
                 closeSubmissionDiscovery();
                 followSubmission(url);
+                draftNotice.setVisibility(View.GONE);
                 inline.detach();
                 clearDeliveredSummary();
                 releaseSummaryFiles();
@@ -583,6 +591,7 @@ final class CourseAssignmentPane {
             if (!current(view, url, generation) || closed) return;
             summaryTransfer = transfer;
             retryAction = null;
+            show("正在重新准备草稿和附件…", false);
             transferSummary(view, url, generation, transfer, 0);
         };
         show(text, true);
@@ -631,6 +640,11 @@ final class CourseAssignmentPane {
 
     private boolean current(WebView view, String url, int generation) {
         return owns(view) && navigation == generation && failed == null && url.equals(view.getUrl());
+    }
+
+    private void showDraftNotice(String text) {
+        draftNotice.setText(text);
+        draftNotice.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private void show(String text, boolean failed) {

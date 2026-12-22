@@ -35,6 +35,7 @@
             android:includeFontPadding="false"
             android:textColor="@color/deadline_widget_ink"
             android:textSize="22sp"
+            android:importantForAccessibility="no"
             android:textStyle="bold" />
 
         <TextView
@@ -51,7 +52,24 @@
             android:maxLines="1"
             android:includeFontPadding="false"
             android:textColor="@color/deadline_widget_body"
+            android:importantForAccessibility="no"
             android:textSize="13sp" />
+
+        <TextView
+            android:id="@+id/deadline_widget_featured_detail"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:autoSizeTextType="uniform"
+            android:autoSizeMinTextSize="9dp"
+            android:autoSizeMaxTextSize="11sp"
+            android:autoSizeStepGranularity="1dp"
+            android:ellipsize="end"
+            android:importantForAccessibility="no"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="@color/deadline_widget_muted"
+            android:visibility="gone" />
     </LinearLayout>
 
     <TextView
@@ -60,6 +78,13 @@
         android:layout_height="match_parent"
         android:layout_marginTop="@dimen/deadline_widget_header_height"
         android:gravity="center_vertical"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="9sp"
+        android:autoSizeMaxTextSize="13sp"
+        android:autoSizeStepGranularity="1px"
+        android:ellipsize="end"
+        android:includeFontPadding="false"
+        android:maxLines="1"
         android:text="@string/deadline_widget_empty"
         android:textColor="@color/deadline_widget_muted"
         android:textSize="13sp" />

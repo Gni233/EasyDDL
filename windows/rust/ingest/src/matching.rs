@@ -101,6 +101,19 @@ pub(crate) fn explicit_title(body: &str) -> String {
     single(&titles)
 }
 
+/// Explicit course caption for task surfaces; never repeat a leading course.
+pub fn course_caption(item: &Item, display_title: &str) -> String {
+    if item.kind != "HOMEWORK" {
+        return String::new();
+    }
+    let facts = title_facts(item);
+    let course = facts.course.trim();
+    if course.is_empty() || display_title.starts_with(course) {
+        return String::new();
+    }
+    course.to_owned()
+}
+
 pub fn title_facts(item: &Item) -> TitleFacts {
     let (mut platform, mut declared, mut groups, mut titles, mut chapters) = (
         BTreeMap::new(),

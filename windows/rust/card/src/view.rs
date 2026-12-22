@@ -3,13 +3,24 @@ use easyddl_reminders::CardRow;
 use std::rc::Rc;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
-pub const TITLE: &str = "最近DDL";
-pub(crate) const EMPTY: &str = "暂无即将截止的事项";
-pub(crate) const OPEN: &str = "打开事项";
+pub const TITLE: &str = "最近截止";
+pub(crate) const EMPTY: &str = "暂无可显示的近期事项";
+pub(crate) fn time_note(row: &CardRow) -> &str {
+    if row.all_day {
+        "全天"
+    } else if row.deadline.time.is_none() {
+        "时刻待确认"
+    } else {
+        ""
+    }
+}
+pub(crate) const OPEN: &str = "打开事项列表";
 pub(crate) const WIDTH: i32 = 314;
 pub(crate) const LIMIT: usize = 3;
 pub(crate) const HEADER: i32 = 40;
-pub(crate) const ROW: i32 = 40;
+pub(crate) const ROW: i32 = 48;
+pub(crate) const MAIN_LINE: f32 = 25.;
+pub(crate) const SECOND_LINE: f32 = 19.;
 pub(crate) const ARROW: i32 = 270;
 
 /// Role colors use the same 0xRRGGBB format as the main application.
@@ -122,16 +133,30 @@ impl Action {
 
     pub fn name(self, rows: &[CardRow]) -> String {
         match self {
-            Self::Summary(i) => format!(
-                "{}，{}，打开事项摘要",
-                rows[i].title, rows[i].deadline_label
-            ),
+            Self::Summary(i) => {
+                let row = &rows[i];
+                let course = if row.course.is_empty() {
+                    String::new()
+                } else {
+                    format!("，课程：{}", row.course)
+                };
+                let note = time_note(row);
+                let time = if !note.is_empty() {
+                    format!("，{note}")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{}{course}，截止：{}{time}，打开事项摘要",
+                    row.title, row.deadline_label
+                )
+            }
             Self::Submission(i) if !rows[i].can_submit => {
                 format!("打开事项详情，{}，暂无提交入口", rows[i].title)
             }
             Self::Submission(i) => format!("打开提交页，{}", rows[i].title),
             Self::Open => format!("{EMPTY}，{OPEN}"),
-            Self::Close => "关闭最近DDL".into(),
+            Self::Close => "关闭桌面卡片".into(),
         }
     }
 
@@ -141,7 +166,7 @@ impl Action {
                 Some(format!("暂无提交入口，打开「{}」的详情", rows[i].title))
             }
             Self::Submission(i) => Some(format!("打开「{}」的提交入口", rows[i].title)),
-            Self::Close => Some("关闭卡片".into()),
+            Self::Close => Some("关闭后可在「设置 → 桌面与启动」重新开启".into()),
             _ => None,
         }
     }
@@ -338,6 +363,23 @@ mod tests {
             }
             assert_eq!(layout.hit(Point { x: -1, y: 0 }), Hit::Outside);
             assert_eq!(layout.hit(Point { x: 15, y: 12 }), Hit::Header);
+        }
+    }
+
+    #[test]
+    fn two_line_card_keeps_text_bands_inside_scaled_clickable_rows() {
+        let large = Theme { text: 120, ..Theme::LIGHT };
+        assert!(large.size(15.) < MAIN_LINE);
+        assert!(large.size(12.) < SECOND_LINE);
+        for dpi in [96, 120, 144, 168, 192, 288] {
+            let l = Layout::new(Scale::new(dpi), LIMIT);
+            for index in 0..LIMIT {
+                let row = l.rect(Summary(index));
+                let content_bottom =
+                    l.scale.px(HEADER + ROW * index as i32 + (MAIN_LINE + SECOND_LINE) as i32);
+                assert!(content_bottom < row.y + row.h);
+                assert_eq!(row, Bounds::new(row.x, l.rect(Submission(index)).y, row.w, l.rect(Submission(index)).h));
+            }
         }
     }
 

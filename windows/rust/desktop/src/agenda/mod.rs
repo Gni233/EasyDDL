@@ -187,7 +187,7 @@ impl Agenda {
                 Row {
                     id: item.id,
                     position,
-                    subject: subject(item, &title),
+                    subject: easyddl_ingest::course_caption(item, &title),
                     title,
                     caption: row.time,
                     note: row.note,
@@ -298,8 +298,8 @@ impl Agenda {
     pub(crate) fn first(&self) -> Option<i64> {
         self.ids.first().copied()
     }
-    pub(crate) fn neighbor(&self, reverse: bool) -> Option<i64> {
-        let Some(i) = self.ids.iter().position(|id| Some(*id) == self.selected) else {
+    pub(crate) fn neighbor(&self, selected: Option<i64>, reverse: bool) -> Option<i64> {
+        let Some(i) = self.ids.iter().position(|id| Some(*id) == selected) else {
             return self.first();
         };
         self.ids
@@ -329,15 +329,4 @@ fn matches_text(i: &Item, title: &str, phrase: &str) -> bool {
                 .is_some_and(|w| test(&w.prompts) || test(&w.overview))
             || i.evidence.iter().any(|e| test(&e.origin) || test(&e.body))
     })
-}
-fn subject(item: &Item, title: &str) -> String {
-    if item.kind != "HOMEWORK" {
-        return String::new();
-    }
-    let facts = easyddl_ingest::title_facts(item);
-    let subject = facts.course.trim();
-    if subject.is_empty() || title.starts_with(subject) || subject == title {
-        return String::new();
-    }
-    subject.to_owned()
 }

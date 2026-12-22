@@ -2,7 +2,10 @@ package app.easyddl.android;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.*;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.view.*;
 import android.widget.*;
 import app.easyddl.core.GuideLight;
@@ -23,7 +26,7 @@ final class OnboardingSpotlight extends FrameLayout {
     private final Paper ui;
     private final Callbacks callbacks;
     private final View underlay;
-    private final LinearLayout card;
+    private final LinearLayout card, stageActions;
     private final TextView title, body, explanation;
     private final Button back, skip, primary, connect, demo;
     private final View mark;
@@ -62,20 +65,24 @@ final class OnboardingSpotlight extends FrameLayout {
         setVisibility(GONE);
 
         card=ui.column();
-        card.setPadding(ui.dp(18),ui.dp(16),ui.dp(18),ui.dp(9));
+        card.setPadding(ui.dp(18),ui.dp(16),ui.dp(18),ui.dp(12));
         card.setBackground(ui.shape(ui.colors.surface(),ui.colors.surface(),14));
         card.setElevation(ui.dp(4));
         title=ui.text("",16,ui.colors.ink(),true);
         body=ui.text("",14,ui.colors.body(),false);
+        ui.heading(title);
         ui.add(card,title,0);
-        ui.add(card,body,6);
+        ui.add(card,body,8);
         back=ui.quietButton("上一步",callbacks::back);
+        softenPrevious(back);
         primary=ui.button("继续",true,callbacks::primary);
-        var buttons=ui.row();
-        buttons.setGravity(Gravity.END);
-        buttons.addView(back);
-        buttons.addView(primary);
-        ui.add(card,buttons,8);
+        stageActions=ui.row();
+        stageActions.setGravity(Gravity.END);
+        for (var button : new Button[]{back, primary}) {
+            button.setSingleLine(false);
+            stageActions.addView(button,new LinearLayout.LayoutParams(-2,-2));
+        }
+        ui.add(card,stageActions,12);
         addView(card);
 
         welcome=new ScrollView(context);
@@ -132,6 +139,21 @@ final class OnboardingSpotlight extends FrameLayout {
         skip.setTextColor(Color.red(base)<128?0xffeeeeee:0xff111111);
         skip.setTextSize(13);
         addView(skip);
+    }
+
+    private void softenPrevious(Button previous) {
+        // Keep the existing 48dp control and its callback; only soften its stage-card chrome.
+        var colors = ui.colors;
+        previous.setTextColor(colors.muted());
+        var background = new StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_focused},
+                ui.shape(colors.surface(), colors.muted(), 10));
+        background.addState(new int[0], ui.shape(colors.surface(), colors.edge(), 10));
+        var ripple = ColorStateList.valueOf((colors.muted() & 0x00ffffff) | 0x25000000);
+        int start = previous.getPaddingStart(), top = previous.getPaddingTop();
+        int end = previous.getPaddingEnd(), bottom = previous.getPaddingBottom();
+        previous.setBackground(new RippleDrawable(ripple, background, ui.shape(Color.WHITE, Color.WHITE, 10)));
+        previous.setPaddingRelative(start, top, end, bottom);
     }
 
     void setSafeInsets(int left,int top,int right,int bottom) {
@@ -244,6 +266,27 @@ final class OnboardingSpotlight extends FrameLayout {
         return new Rect(bounds.left-origin[0],bounds.top-origin[1],bounds.width(),bounds.height());
     }
 
+    private void adaptStageActions(int cardWidth) {
+        int unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+        if (back.getVisibility() == VISIBLE) back.measure(unspecified, unspecified);
+        if (primary.getVisibility() == VISIBLE) primary.measure(unspecified, unspecified);
+        int backWidth = back.getVisibility() == VISIBLE ? back.getMeasuredWidth() : 0;
+        int primaryWidth = primary.getVisibility() == VISIBLE ? primary.getMeasuredWidth() : 0;
+        int gap = ui.dp(8);
+        int usable = cardWidth - card.getPaddingLeft() - card.getPaddingRight();
+        boolean stacked = SpotlightCardActions.stack(usable, backWidth, primaryWidth, gap);
+        stageActions.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        var primaryParams = (LinearLayout.LayoutParams) primary.getLayoutParams();
+        // Both buttons stay the original views and retain order and callbacks.
+        if (stacked) {
+            primaryParams.setMarginStart(0);
+            primaryParams.topMargin = backWidth > 0 && primaryWidth > 0 ? ui.dp(4) : 0;
+        } else {
+            primaryParams.topMargin = 0;
+            primaryParams.setMarginStart(backWidth > 0 && primaryWidth > 0 ? gap : 0);
+        }
+    }
+
     @Override protected void onMeasure(int ws, int hs) {
         int w=MeasureSpec.getSize(ws), h=MeasureSpec.getSize(hs);
         int available=Math.max(1,w-safeLeft-safeRight-ui.dp(28));
@@ -258,6 +301,7 @@ final class OnboardingSpotlight extends FrameLayout {
         int centerHeight=Math.max(1,space-(sideSkip?0:skip.getMeasuredHeight()));
         mark.setVisibility(centerHeight < ui.dp(244) ? GONE : VISIBLE);
         welcome.measure(width,MeasureSpec.makeMeasureSpec(centerHeight,MeasureSpec.AT_MOST));
+        if (!first) adaptStageActions(MeasureSpec.getSize(width));
         card.measure(width,MeasureSpec.makeMeasureSpec(space,MeasureSpec.AT_MOST));
         setMeasuredDimension(w,h);
     }

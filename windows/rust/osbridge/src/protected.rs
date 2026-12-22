@@ -125,6 +125,11 @@ fn persist(path: &Path, encrypted: &[u8]) -> io::Result<()> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     fs::create_dir_all(directory)?;
+    // The raw Win32 move/replace calls below do not get std::fs's implicit
+    // long-path conversion. Resolve the existing parent first to get an
+    // absolute verbatim path (including UNC) for both same-directory names.
+    let basename = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let path = directory.canonicalize()?.join(basename);
     let guid = GUID::new().map_err(io::Error::other)?;
     let mut filename = path.as_os_str().to_owned();
     filename.push(format!(".{:032x}", guid.to_u128()));
@@ -134,7 +139,7 @@ fn persist(path: &Path, encrypted: &[u8]) -> io::Result<()> {
         file.write_all(encrypted)?;
         file.sync_all()?;
         drop(file);
-        let destination = wide(path);
+        let destination = wide(&path);
         let source = wide(&temporary);
         // ReplaceFile preserves the existing file's security descriptor.
         // MoveFile fails instead of clobbering a concurrent first writer.

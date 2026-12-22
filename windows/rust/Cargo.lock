@@ -336,7 +336,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-access"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-action-links"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "regex",
@@ -354,7 +354,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-actions"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-action-links",
@@ -368,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-agent"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-actions",
@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-appearance"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-domain",
  "easyddl-store",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-assignment-fixtures"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "easyddl-assignments",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-assignments"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "easyddl-course-links",
@@ -430,7 +430,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-axis"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-dates",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-bridge"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-browser",
  "easyddl-chatbridge",
@@ -452,7 +452,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-browser"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "futures-channel",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-card"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-appearance",
  "easyddl-dates",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-channels"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-chatbridge"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -511,7 +511,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-compat"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-actions",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-conversation"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-actions",
  "easyddl-agent",
@@ -546,7 +546,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-course-links"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-store",
  "percent-encoding",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-coursebridge"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "easyddl-browser",
@@ -573,7 +573,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-courses"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-dates"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-course-links",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-desktop"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-access",
@@ -650,14 +650,14 @@ dependencies = [
 
 [[package]]
 name = "easyddl-domain"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "easyddl-editorbridge"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "easyddl-browser",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-edits"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-actions",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-feeds"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-frame"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "url",
  "windows-sys",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-ingest"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-action-links",
@@ -764,7 +764,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-intake"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-actions",
@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-lectures"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-markdown"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-appearance",
  "easyddl-paint",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-mediabridge"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-browser",
  "easyddl-coursebridge",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-model"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-actions",
@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-osbridge"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "windows",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-paint"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "windows",
  "windows-numerics",
@@ -873,12 +873,13 @@ dependencies = [
 
 [[package]]
 name = "easyddl-reminders"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-actions",
  "easyddl-dates",
  "easyddl-domain",
+ "easyddl-ingest",
  "easyddl-rules",
  "regex",
  "serde",
@@ -887,14 +888,14 @@ dependencies = [
 
 [[package]]
 name = "easyddl-residency"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "easyddl-rules"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-course-links",
@@ -908,14 +909,14 @@ dependencies = [
 
 [[package]]
 name = "easyddl-shell"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "windows-sys",
 ]
 
 [[package]]
 name = "easyddl-sources"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -934,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-store"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-domain",
  "sha2",
@@ -944,7 +945,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-surface"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-access",
  "easyddl-appearance",
@@ -955,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-sync"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -976,7 +977,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-syncstate"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "chrono",
  "easyddl-action-links",
@@ -997,7 +998,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-updates"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom",
@@ -1014,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "easyddl-work"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "easyddl-course-links",
  "easyddl-domain",

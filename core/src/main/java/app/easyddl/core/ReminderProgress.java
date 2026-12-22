@@ -28,7 +28,9 @@ public final class ReminderProgress {
                     long id = Long.parseLong(fields[0]);
                     long deadline = Long.parseLong(fields[1]);
                     long at = Long.parseLong(fields[2]);
-                    if (id > 0 && deadline > now && at > 0 && at < deadline) progress.sent.put(id, new Delivery(deadline, at));
+                    // A recovered journal can contain several stages for the same deadline.
+                    // Keep the highest stage even if an older row comes last.
+                    if (id > 0 && deadline > now && at > 0 && at < deadline) progress.record(id, deadline, at);
                 } catch (NumberFormatException corruptRow) {
                     // Leave other items' receipts intact.
                 }

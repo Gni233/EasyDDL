@@ -33,7 +33,7 @@ pub use classify::{candidate, probe, schedule_start, schedule_title, Candidate, 
 pub use duplicate::{duplicates, duplicates_at, merge, preview, resolve, separate, Preview};
 pub use homework::{combine, verified_classes};
 pub use matching::{
-    describe, identifies_work, notice_envelope, official, same_work, score, signatures,
+    course_caption, describe, identifies_work, notice_envelope, official, same_work, score, signatures,
     title_facts, Proof, TitleFacts,
 };
 pub use transfer::{kept_apart, transfer};

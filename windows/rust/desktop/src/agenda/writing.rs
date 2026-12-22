@@ -125,18 +125,34 @@ impl Agenda {
             }
         }
         let w = s.button_width("提交", None).max(64.);
-        let extra = width - w * 2. - 18.;
-        s.action(
-            rect(bx, bar_y, extra.min(118.), 36.),
-            Act::Work(id, WorkAct::Attach),
-            "添加附件",
-            if available {
-                Tone::Outline
-            } else {
-                Tone::Disabled
-            },
-            Some(Icon::Paperclip),
-        );
+        let extra = (width - w * 2. - 18.).max(0.);
+        let attach_action = Act::Work(id, WorkAct::Attach);
+        let attach_label = "添加附件";
+        let attach_tone = if available {
+            Tone::Outline
+        } else {
+            Tone::Disabled
+        };
+        let attach_width = s.button_width(attach_label, Some(Icon::Paperclip));
+        if extra >= attach_width {
+            s.action(
+                rect(bx, bar_y, attach_width, 36.),
+                attach_action,
+                attach_label,
+                attach_tone,
+                Some(Icon::Paperclip),
+            );
+        } else {
+            // The icon keeps the original action and full accessible label.
+            s.glyph(
+                rect(bx, bar_y, extra.min(40.), 36.),
+                attach_action,
+                Icon::Paperclip,
+                attach_label,
+                attach_tone,
+                18.,
+            );
+        }
         s.button(
             rect(right - w * 2. - 7., bar_y, w, 36.),
             Act::Work(id, WorkAct::Save),

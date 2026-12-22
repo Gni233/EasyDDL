@@ -11,7 +11,12 @@ import java.util.List;
 
 /** Lets the launcher lay out rows using the space it actually assigned to the widget. */
 public final class DeadlineWidgetRows extends RemoteViewsService {
+    static final String EXTRA_DETAILS = "deadline_widget_details";
+    static final String EXTRA_TIME_WIDTH_DP = "deadline_widget_time_width_dp";
+
     @Override public RemoteViewsFactory onGetViewFactory(Intent intent) {
+        var profile = new DeadlineWidgetLayout.Profile(intent.getBooleanExtra(EXTRA_DETAILS, false),
+                intent.getIntExtra(EXTRA_TIME_WIDTH_DP, DeadlineWidgetLayout.COMPACT_TIME_DP));
         return new RemoteViewsFactory() {
             private volatile List<WidgetAgenda.Row> rows = List.of();
 
@@ -39,8 +44,9 @@ public final class DeadlineWidgetRows extends RemoteViewsService {
             @Override public RemoteViews getViewAt(int position) {
                 var row = rowAt(position);
                 if (row == null) return null;
-                var view = new RemoteViews(getPackageName(), R.layout.deadline_widget_row);
-                DeadlineWidget.bindRow(getApplicationContext(), view, row, position == 0);
+                var view = new RemoteViews(getPackageName(), profile.details()
+                        ? R.layout.deadline_widget_row : R.layout.deadline_widget_row_compact);
+                DeadlineWidget.bindRow(getApplicationContext(), view, row, position == 0, profile);
                 view.setOnClickFillInIntent(R.id.deadline_widget_single, new Intent().setData(DeadlineWidget.itemUri(row.ref())));
                 return view;
             }

@@ -59,6 +59,26 @@ impl App {
                 self.agenda.backdrop(&mut s, bounds);
             } else {
                 self.agenda.frame(&mut s, bounds);
+                // Paint only: don't move native edits, focus, accessibility
+                // nodes or hit targets. The dock and modals remain above it.
+                if !modal {
+                    if let Some(reader) = s.map.area(READER).map(|area| area.rect) {
+                        if let Some(alpha) =
+                            self.detail_arrival
+                                .opacity(self.agenda.selected, now, s.motion)
+                        {
+                            if reader.w >= 48. && reader.h >= 56. {
+                                s.c.fade(
+                                    rect(reader.x + 5., reader.y + 12., 2., 30.),
+                                    1.,
+                                    s.p.accent,
+                                    alpha,
+                                );
+                                s.map.animate = true;
+                            }
+                        }
+                    }
+                }
             }
         } else {
             match self.nav.page {
@@ -73,7 +93,7 @@ impl App {
             self.welcome.draw(&mut s);
         }
         if self.settings.section.is_some() {
-            self.settings.draw(&mut s);
+            self.settings.draw(&mut s, self.motion);
         }
         if !modal {
             self.settings.notice(&mut s);
@@ -155,6 +175,7 @@ impl App {
         }
     }
     pub(super) fn release_surface(&mut self) {
+        self.detail_arrival.clear();
         self.child(None, self.window.frame().scale);
         self.window.animate(false);
         self.window.heartbeat(1700);

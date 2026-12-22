@@ -137,6 +137,46 @@ struct Actor {
 fn clock() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
+const MAINTENANCE_INTERVAL_MS: u64 = 80;
+
+/// Keep the existing service polling cadence when idle, but wake sooner for
+/// a known reminder or card boundary. The same maintenance throttle prevents
+/// a due alarm from causing a busy loop just after a maintenance pass.
+fn background_wait_ms(hot: bool, now: i64, next_alarm: i64, last_maintenance: i64) -> u64 {
+    let poll_ms: u64 = if hot { 90 } else { 650 };
+    let until_alarm = next_alarm.saturating_sub(now).max(0) as u64;
+    let until_maintenance =
+        MAINTENANCE_INTERVAL_MS.saturating_sub(now.abs_diff(last_maintenance));
+    poll_ms.min(until_alarm.max(until_maintenance))
+}
+
+#[cfg(test)]
+mod background_wait_tests {
+    use super::background_wait_ms;
+
+    #[test]
+    fn idle_receiver_wakes_at_a_nearby_alarm_or_card_boundary() {
+        assert_eq!(background_wait_ms(false, 10_000, 10_170, 9_900), 170);
+        assert_eq!(background_wait_ms(false, 10_000, 11_000, 9_900), 650);
+        assert_eq!(background_wait_ms(true, 10_000, 11_000, 9_900), 90);
+    }
+
+    #[test]
+    fn due_or_overdue_alarm_waits_only_for_the_existing_throttle() {
+        assert_eq!(background_wait_ms(false, 10_000, 10_000, 9_900), 0);
+        assert_eq!(background_wait_ms(false, 10_000, 9_999, 9_970), 50);
+        assert_eq!(background_wait_ms(false, 10_000, 10_030, 9_970), 50);
+        assert_eq!(background_wait_ms(true, 10_000, 10_030, 9_900), 30);
+    }
+
+    #[test]
+    fn wake_reset_and_wall_clock_jumps_stay_bounded() {
+        assert_eq!(background_wait_ms(false, 10_000, 0, 0), 0);
+        assert_eq!(background_wait_ms(false, 10_000, 11_000, 10_030), 650);
+        assert_eq!(background_wait_ms(false, i64::MIN, i64::MAX, 0), 650);
+    }
+}
+
 impl Actor {
     fn new(config: Config, out: Outbox, tx: mpsc::Sender<Input>) -> Result<Self, String> {
         let now = clock();
@@ -210,7 +250,7 @@ impl Actor {
         loop {
             let now = clock();
             let hot = self.notes.busy() || self.sources.needs_poll(now) || !self.work.can_standby();
-            let wait = if hot { 90 } else { 650 };
+            let wait = background_wait_ms(hot, now, self.alarms.next, self.last_maintenance);
             let request = rx.recv_timeout(Duration::from_millis(wait));
             let now = clock();
             match request {
@@ -241,7 +281,7 @@ impl Actor {
             }
             // Never wait for the UI or an external connection while doing a
             // single store commit. Poll per service, not per mouse movement.
-            if self.last_maintenance.abs_diff(now) >= 80 {
+            if self.last_maintenance.abs_diff(now) >= MAINTENANCE_INTERVAL_MS {
                 self.maintain(now);
             }
             self.publish();

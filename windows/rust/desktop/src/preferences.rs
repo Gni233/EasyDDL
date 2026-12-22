@@ -4,9 +4,12 @@ use easyddl_engine::SyncView;
 use easyddl_model::Tone as ReplyTone;
 use easyddl_updates::{self as updates, Phase, Screen};
 
+pub(crate) const TEXT_SCALES: [i32; 3] = [100, 110, 120];
+
 pub(crate) struct Preferences {
     pub(crate) section: Option<Section>,
     pub(crate) card: bool,
+    pub(crate) reading_options: bool,
     pub(crate) pinned: bool,
     pub(crate) card_message: String,
     pub(crate) startup: Option<bool>,
@@ -26,6 +29,7 @@ impl Default for Preferences {
         Self {
             section: None,
             card: false,
+            reading_options: false,
             pinned: false,
             card_message: String::new(),
             startup: None,
@@ -88,6 +92,12 @@ fn setting(s: &mut Ui<'_>, b: Rect, action: Act, title: &str, value: &str) {
     Icon::Chevron.draw(s.c, rect(b.right() - 21., b.cy() - 8., 16., 16.), p.muted);
     s.focus_ring(b, v, 8.);
 }
+// A manual reading preference is not a custom color palette and should
+// not hide the active System/Light/Dark choice.
+pub(super) fn theme_choice_selected(theme: &Theme, mode: DesktopAppearance) -> bool {
+    theme.mode == mode && theme.style.colors.is_none()
+}
+
 impl Preferences {
     pub(crate) fn rect(s: &Ui<'_>) -> Rect {
         let w = 772f32.min(s.root.w - 30.);
@@ -99,7 +109,7 @@ impl Preferences {
             h,
         )
     }
-    pub(crate) fn draw(&self, s: &mut Ui<'_>) {
+    pub(crate) fn draw(&self, s: &mut Ui<'_>, system_motion: bool) {
         let Some(section) = self.section else {
             return;
         };
@@ -190,14 +200,14 @@ impl Preferences {
         let top = s.pane(PREFERENCES, content);
         let col = rect(content.x + 23., top + 4., content.w - 44., 1.);
         let end = match section {
-            Section::General => self.general(s, col),
+            Section::General => self.general(s, col, system_motion),
             Section::Assistant => self.assistant(s, col),
             Section::Sync => self.sync_page(s, col),
             Section::About => self.about(s, col),
         };
         s.end_pane(end - top + 12.);
     }
-    fn general(&self, s: &mut Ui<'_>, b: Rect) -> f32 {
+    fn general(&self, s: &mut Ui<'_>, b: Rect, system_motion: bool) -> f32 {
         let p = s.p;
         let (x, w) = (b.x, b.w);
         let mut y = b.y;
@@ -212,7 +222,9 @@ impl Preferences {
             y += 54.;
         }
         panel(s, rect(x, y, w, 26.), "外观");
-        if s.theme.customized() || s.theme.style != easyddl_appearance::InterfaceStyle::default() {
+        let reset = s.theme.customized()
+            || s.theme.style != easyddl_appearance::InterfaceStyle::default();
+        if reset {
             s.button(
                 rect(b.right() - 105., y - 3., 105., 32.),
                 Act::Pref(Pref::ResetStyle),
@@ -220,11 +232,19 @@ impl Preferences {
                 Tone::Subtle,
             );
         }
+        let options_right = b.right() - if reset { 111. } else { 0. };
+        let options_width = 125f32.min((options_right - b.x - 49.).max(1.));
+        s.button(
+            rect(options_right - options_width, y - 3., options_width, 32.),
+            Act::Pref(Pref::ReadingOptions),
+            if self.reading_options { "收起字号与动效" } else { "字号与动效" },
+            if self.reading_options { Tone::On } else { Tone::Subtle },
+        );
         y += 39.;
         let width = (w - 16.) / 3.;
         for (i, mode) in DesktopAppearance::CHOICES.iter().enumerate() {
             let tile = rect(x + i as f32 * (width + 8.), y, width, 45.);
-            let selected = s.theme.mode == *mode && !s.theme.customized();
+            let selected = theme_choice_selected(s.theme, *mode);
             let icon = [Icon::Laptop, Icon::Sun, Icon::Moon][i];
             s.action(
                 tile,
@@ -235,6 +255,50 @@ impl Preferences {
             );
         }
         y += 60.;
+        if self.reading_options {
+            let current = s.theme.style.text;
+            s.label(
+                rect(x, y, w, 25.),
+                &format!("界面与桌面卡片字号 · 当前 {current}%"),
+                13.,
+                500,
+                p.body,
+                Align::Left,
+            );
+            y = button_flow(
+                s,
+                rect(x, y + 28., w, 0.),
+                TEXT_SCALES.map(|size| {
+                    (
+                        Act::Pref(Pref::TextScale(size)),
+                        format!("{size}%"),
+                        if size == current { Tone::On } else { Tone::Outline },
+                    )
+                }),
+                8.,
+                34.,
+            );
+            y += 8.;
+            s.toggle(
+                rect(x, y, w, 36.),
+                Act::Pref(Pref::InterfaceMotion),
+                "使用界面动画",
+                true,
+                s.theme.style.motion,
+            );
+            y += 39.;
+            if !system_motion {
+                y += s.paragraph(
+                    rect(x, y, w, 0.),
+                    "Windows 动画已关闭或不可用。此开关不会覆盖系统设置。",
+                    12.,
+                    400,
+                    18.,
+                    p.muted,
+                );
+            }
+            y += 12.;
+        }
         s.divider(rect(x, y, w, 1.));
         y += 17.;
         panel(s, rect(x, y, w, 26.), "桌面与启动");
@@ -242,7 +306,7 @@ impl Preferences {
         s.toggle(
             rect(x, y, w, 38.),
             Act::Pref(Pref::Card),
-            "最近 DDL 桌面卡片",
+            "显示「最近截止」桌面卡片",
             true,
             self.card,
         );
@@ -260,10 +324,15 @@ impl Preferences {
                 s,
                 rect(x, y, w, 35.),
                 Act::Pref(Pref::FindCard),
-                "定位卡片",
-                &self.card_message,
+                "定位桌面卡片",
+                "",
             );
             y += 41.;
+        }
+        // A failed close still hides the card for this session. Keep the
+        // save warning visible even though the locator is no longer drawn.
+        if !self.card_message.is_empty() {
+            y += s.paragraph(rect(x, y, w, 0.), &self.card_message, 13., 400, 19., p.body) + 4.;
         }
         s.toggle(
             rect(x, y, w, 38.),

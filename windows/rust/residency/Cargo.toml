@@ -1,6 +1,6 @@
 [package]
 name = "easyddl-residency"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 publish = false
 description = "Test-only guard and paint counters for isolated Windows desktop QA"

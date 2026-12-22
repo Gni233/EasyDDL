@@ -5,13 +5,16 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
+import android.view.MotionEvent;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -38,6 +41,8 @@ final class CourseMediaViews {
     };
     private WebView downloader;
     private WebView preview;
+    private Button previewCloseControl;
+    private long previewGeneration;
     private Runnable previewClosed;
     private Pending pending;
     private boolean resolving;
@@ -82,7 +87,7 @@ final class CourseMediaViews {
         }
         String reference = CourseMedia.preview(request.reference(), request.file());
         if (reference.isEmpty()) { failed(); return; }
-        var view = web();
+        var view = configureWeb(new WebView(host));
         downloader = view;
         view.setDownloadListener((address, agent, disposition, type, length) -> {
             if (downloader != view) return;
@@ -194,7 +199,8 @@ final class CourseMediaViews {
                 if (loaded == null) {
                     section.removeAllViews();
                     var button = ui.button("查看图片", false, () -> {});
-                    button.setOnClickListener(view -> togglePreview(ui, section, button, image.href(), "查看图片"));
+                    setPreviewLabel(button, "查看图片", image.caption());
+                    button.setOnClickListener(view -> togglePreview(ui, section, button, image.href(), "查看图片", image.caption()));
                     ui.add(section, button, 0);
                 } else {
                     images.put(image.href(), loaded);
@@ -213,17 +219,44 @@ final class CourseMediaViews {
         }
     }
 
-    void togglePreview(Paper ui, LinearLayout container, Button control, String address, String label) {
+    void togglePreview(Paper ui, LinearLayout container, Button control, String address, String label, String subject) {
         if (closed || address.isEmpty()) return;
-        if (preview != null && preview.getParent() == container) { closePreview(); return; }
+        if (preview != null && preview.getParent() == container) {
+            onPreviewEvent(preview, CoursePreviewFeedback.Event.CLOSE, true, control, subject);
+            return;
+        }
         closePreview();
-        var view = web();
+        var view = configureWeb(new PreviewWebView(host));
         preview = view;
-        previewClosed = () -> control.setText(label);
-        control.setText("收起预览");
+        previewGeneration++;
+        var footer = ui.quietButton("关闭预览，返回正文",
+                () -> onPreviewEvent(view, CoursePreviewFeedback.Event.CLOSE, true, control, subject));
+        previewCloseControl = footer;
+        previewClosed = () -> {
+            container.removeView(footer);
+            setPreviewLabel(control, label, subject);
+        };
+        control.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        setPreviewLabel(control, "收起预览", subject);
         view.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView current, WebResourceRequest nav) {
                 return route(current, nav);
+            }
+
+            @Override public void onReceivedError(WebView current, WebResourceRequest request,
+                                                  android.webkit.WebResourceError error) {
+                onPreviewEvent(current, CoursePreviewFeedback.Event.FRAME_ERROR, request.isForMainFrame(), control, subject);
+            }
+
+            @Override public void onReceivedHttpError(WebView current, WebResourceRequest request,
+                                                      android.webkit.WebResourceResponse error) {
+                onPreviewEvent(current, CoursePreviewFeedback.Event.FRAME_ERROR, request.isForMainFrame(), control, subject);
+            }
+
+            @Override public boolean onRenderProcessGone(WebView current, RenderProcessGoneDetail detail) {
+                onPreviewEvent(current, CoursePreviewFeedback.Event.RENDERER_GONE, true, control, subject);
+                // The dead preview was removed; never reload a destroyed WebView.
+                return true;
             }
 
             @Override public void onPageFinished(WebView current, String url) {
@@ -233,12 +266,6 @@ final class CourseMediaViews {
                 }
             }
         });
-        view.setOnTouchListener((current, event) -> {
-            if (current.getParent() != null) current.getParent().requestDisallowInterceptTouchEvent(
-                    event.getActionMasked() != android.view.MotionEvent.ACTION_UP
-                    && event.getActionMasked() != android.view.MotionEvent.ACTION_CANCEL);
-            return false;
-        });
         view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             @Override public void onViewAttachedToWindow(View current) {}
             @Override public void onViewDetachedFromWindow(View current) {
@@ -246,11 +273,49 @@ final class CourseMediaViews {
             }
         });
         container.addView(view, new LinearLayout.LayoutParams(-1, ui.dp(420)));
+        ui.add(container, footer, 5);
         view.loadUrl(address);
     }
 
-    private WebView web() {
-        var view = new WebView(host);
+    private static void setPreviewLabel(Button control, String label, String subject) {
+        control.setContentDescription(CoursePreviewFeedback.actionDescription(label, subject));
+        control.setText(label);
+    }
+
+    private void onPreviewEvent(WebView current, CoursePreviewFeedback.Event event, boolean mainFrame, Button control, String subject) {
+        boolean active = preview == current;
+        boolean ownedFocus = active && (current.hasFocus()
+                || previewCloseControl != null && previewCloseControl.hasFocus());
+        var feedback = CoursePreviewFeedback.decide(event, active, mainFrame, ownedFocus);
+        if (!feedback.close()) return;
+        closePreview(event == CoursePreviewFeedback.Event.RENDERER_GONE);
+        if (feedback.retry()) setPreviewLabel(control, "预览失败，重试", subject);
+        if (!feedback.returnToTrigger()) return;
+        long closingGeneration = previewGeneration;
+        control.post(() -> {
+            if (!CoursePreviewFeedback.canRestoreFocus(closingGeneration, previewGeneration,
+                    preview != null, closed, control.isAttachedToWindow())) return;
+            control.requestFocus();
+            control.requestRectangleOnScreen(new Rect(0, 0, control.getWidth(), control.getHeight()));
+        });
+    }
+
+    private static final class PreviewWebView extends WebView {
+        PreviewWebView(Activity host) { super(host); }
+
+        @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            // Keep document drags in the preview, but leave click/scroll dispatch to WebView.
+            var parent = getParent();
+            if (parent != null && isEnabled()) {
+                int action = event.getActionMasked();
+                parent.requestDisallowInterceptTouchEvent(action != MotionEvent.ACTION_UP
+                        && action != MotionEvent.ACTION_CANCEL);
+            }
+            return super.dispatchTouchEvent(event);
+        }
+    }
+
+    private static WebView configureWeb(WebView view) {
         var settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -282,11 +347,16 @@ final class CourseMediaViews {
     }
 
     private void closePreview() {
+        closePreview(false);
+    }
+
+    private void closePreview(boolean rendererGone) {
         var view = preview;
         preview = null;
+        previewCloseControl = null;
         if (view != null) {
             if (view.getParent() instanceof android.view.ViewGroup parent) parent.removeView(view);
-            view.stopLoading();
+            if (!rendererGone) view.stopLoading();
             view.destroy();
         }
         if (previewClosed != null) { previewClosed.run(); previewClosed = null; }

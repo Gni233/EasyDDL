@@ -3,6 +3,8 @@ package app.easyddl.core;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
@@ -38,10 +40,23 @@ public record CustomAppearance(int paper, int primary, int secondary) {
 
     public static CustomAppearance read(Path directory) {
         try {
-            var values = Files.readAllLines(directory.resolve(FILE), StandardCharsets.US_ASCII);
-            return values.size() == 3 ? parse(values.get(0), values.get(1), values.get(2)) : null;
-        } catch (IOException | IllegalArgumentException invalid) {
+            return readExisting(directory);
+        } catch (IOException invalid) {
             return null;
+        }
+    }
+
+    static CustomAppearance readExisting(Path directory) throws IOException {
+        Path path = directory.resolve(FILE);
+        try {
+            var values = Files.readAllLines(path, StandardCharsets.US_ASCII);
+            if (values.size() != 3) throw new IOException("无法读取已有配色。");
+            return parse(values.get(0), values.get(1), values.get(2));
+        } catch (NoSuchFileException missing) {
+            if (!Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) throw missing;
+            return null;
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("无法读取已有配色。", invalid);
         }
     }
 

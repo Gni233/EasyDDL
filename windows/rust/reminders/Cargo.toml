@@ -1,6 +1,6 @@
 [package]
 name = "easyddl-reminders"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 publish = false
 
@@ -8,6 +8,7 @@ publish = false
 easyddl-actions = { path = "../actions" }
 easyddl-dates = { path = "../dates" }
 easyddl-domain = { path = "../domain" }
+easyddl-ingest = { path = "../ingest" }
 easyddl-rules = { path = "../rules" }
 chrono = "0.4"
 regex = "1"

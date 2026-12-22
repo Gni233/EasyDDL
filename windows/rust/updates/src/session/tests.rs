@@ -38,6 +38,21 @@ fn phase(session: &UpdateSession, expected: Phase) -> Screen {
     screen
 }
 
+fn version_after_current(offset: u32) -> String {
+    // Use the update feed's three-component version domain, not a release-specific literal.
+    let [major, minor, patch] = release::parse_version(VERSION).expect("package version");
+    let patch = patch + offset;
+    let minor = minor + patch / 100_000;
+    let candidate = format!(
+        "{}.{}.{}",
+        major + minor / 100_000,
+        minor % 100_000,
+        patch % 100_000
+    );
+    assert!(newer(&candidate, VERSION));
+    candidate
+}
+
 fn catalog(version: &str) -> String {
     json!([record(&asset(Kind::Setup, version, FIXTURE))]).to_string()
 }
@@ -49,11 +64,14 @@ fn delayed_timer_announces_without_automatically_downloading() {
     let session = session(home.path(), &client);
     assert_eq!(session.screen().phase, Phase::Idle);
     assert!(client.requests().is_empty());
-    client.respond(200, catalog("0.6.1"));
+    client.respond(200, catalog(&version_after_current(1)));
     session.start();
     session.start();
     wait_until(|| session.screen().phase == Phase::Available);
-    assert_eq!(session.take_notice().unwrap().version, "0.6.1");
+    assert_eq!(
+        session.take_notice().unwrap().version,
+        version_after_current(1)
+    );
     assert!(session.take_notice().is_none());
     assert!(session.take_install().is_none());
     assert_eq!(client.requests().len(), 1);
@@ -68,14 +86,16 @@ fn notices_repeat_per_reopen_and_version_specific_mute_survives_restart() {
     let home = tempfile::tempdir().unwrap();
     let client = Arc::new(Offline::default());
     let path = home.path();
-    fs::write(path.join("update-notice-windows_setup.txt"), "0.6.1").unwrap();
-    fs::write(path.join("update-muted-windows_portable.txt"), "0.6.1").unwrap();
-    client.respond(200, catalog("0.6.1"));
+    let next = version_after_current(1);
+    let following = version_after_current(2);
+    fs::write(path.join("update-notice-windows_setup.txt"), &next).unwrap();
+    fs::write(path.join("update-muted-windows_portable.txt"), &next).unwrap();
+    client.respond(200, catalog(&next));
     {
         let session = session(path, &client);
         session.check(true);
         phase(&session, Phase::Available);
-        assert_eq!(session.take_notice().unwrap().version, "0.6.1");
+        assert_eq!(session.take_notice().unwrap().version, next);
         assert!(session.take_notice().is_none());
         session.check(true);
         phase(&session, Phase::Available);
@@ -86,7 +106,7 @@ fn notices_repeat_per_reopen_and_version_specific_mute_survives_restart() {
         let mute = path.join("update-muted-windows_setup.txt");
         assert!(!mute.exists());
         session.mute_notice().unwrap();
-        assert_eq!(fs::read_to_string(mute).unwrap(), "0.6.1");
+        assert_eq!(fs::read_to_string(mute).unwrap(), next);
         session.reopen();
         phase(&session, Phase::Available);
         assert!(session.take_notice().is_none());
@@ -94,12 +114,12 @@ fn notices_repeat_per_reopen_and_version_specific_mute_survives_restart() {
     let session = session(path, &client);
     session.check(true);
     let screen = phase(&session, Phase::Available);
-    assert_eq!(screen.message(), "发现新版 0.6.1");
+    assert_eq!(screen.message(), format!("发现新版 {}", next));
     assert!(session.take_notice().is_none());
-    fs::write(path.join("updates/release-list.json"), catalog("0.6.2")).unwrap();
+    fs::write(path.join("updates/release-list.json"), catalog(&following)).unwrap();
     session.reopen();
     phase(&session, Phase::Available);
-    assert_eq!(session.take_notice().unwrap().version, "0.6.2");
+    assert_eq!(session.take_notice().unwrap().version, following);
     assert_eq!(client.requests().len(), 1);
 }
 
@@ -110,7 +130,7 @@ fn manual_check_is_visible_but_never_a_notice_and_preserves_last_good_screen_on_
     let session = session(home.path(), &client);
     session.check(true);
     assert_eq!(phase(&session, Phase::Idle), Screen::default());
-    client.respond(200, catalog("0.6.1"));
+    client.respond(200, catalog(&version_after_current(1)));
     session.act();
     let available = phase(&session, Phase::Available);
     assert!(session.take_notice().is_none());
@@ -133,7 +153,7 @@ fn primary_download_and_verify_before_single_handoff() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path();
     let client = Arc::new(Offline::default());
-    client.respond(200, catalog("0.6.1"));
+    client.respond(200, catalog(&version_after_current(1)));
     client.respond(200, FIXTURE);
     {
         let session = session(path, &client);
@@ -169,7 +189,7 @@ fn combined_action_skips_handoff_on_bad_bytes_or_untrusted_signer() {
     let home = tempfile::tempdir().unwrap();
     let client = Arc::new(Offline::default());
     let session = session(home.path(), &client);
-    client.respond(200, catalog("0.6.1"));
+    client.respond(200, catalog(&version_after_current(1)));
     client.respond(200, b"wrong");
     client.respond(200, FIXTURE);
     session.check(true);
@@ -180,7 +200,7 @@ fn combined_action_skips_handoff_on_bad_bytes_or_untrusted_signer() {
     session.download_and_install();
     phase(&session, Phase::Ready);
     assert!(session.take_install().is_some());
-    let bad = asset(Kind::Setup, "0.6.2", b"untrusted");
+    let bad = asset(Kind::Setup, &version_after_current(2), b"untrusted");
     client.respond(200, json!([record(&bad)]).to_string());
     client.respond(200, b"untrusted");
     session.check(false);
@@ -255,7 +275,7 @@ fn close_during_download_cleans_partial_bytes_and_cancels_handoff() {
             bytes: Cursor::new(FIXTURE),
         })),
     });
-    client.client.respond(200, catalog("0.6.1"));
+    client.client.respond(200, catalog(&version_after_current(1)));
     let session =
         UpdateSession::with_services(home.path(), Kind::Setup, client, Arc::new(TestSignature));
     session.check(true);

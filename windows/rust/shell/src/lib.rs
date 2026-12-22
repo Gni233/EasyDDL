@@ -31,6 +31,7 @@ use windows_sys::Win32::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Activate,
+    CardSettings,
     Exit,
     Tick,
     DisplayChanged,

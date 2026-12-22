@@ -109,10 +109,18 @@ public final class HarnessWorkspaceCases {
                 "an explicit appearance request still proposes");
         appearanceGuardrails(inbox, zone);
 
-        long received = LocalDateTime.of(2026, 12, 4, 10, 0).atZone(zone).toInstant().toEpochMilli();
+        // The reminder action intentionally rejects past deadlines. Keep this
+        // eligibility fixture future-dated without changing the historical parser case.
+        var now = java.time.ZonedDateTime.now(zone);
+        var day = now.toLocalDate().plusDays(10);
+        long received = now.toInstant().toEpochMilli();
+        String deadline = "%d年%d月%d日 20:00".formatted(day.getYear(), day.getMonthValue(), day.getDayOfMonth());
         var route = inbox.rule().chatRoutes(Intake.Source.WECHAT).getFirst();
         var clock = inbox.capture(new DesktopInbox.Input(DesktopInbox.Channel.WECHAT, "实验课程",
-                "实验四作业\n请于12月16日 20:00前提交。", received, Intake.Kind.HOMEWORK, false, "fixture-clock").withChatRoute(route));
+                "实验四作业\n请于" + deadline + "前提交。", received, Intake.Kind.HOMEWORK, false, "fixture-clock").withChatRoute(route));
+        var target = inbox.reminderTarget(clock.id(), received);
+        require(target != null && target.due() == day.atTime(20, 0).atZone(zone).toInstant().toEpochMilli(),
+                "the eligible fixture parses the exact future instant");
         require(tool(new HarnessWorkspace(inbox, zone, "给这条提前两小时提醒"), "propose_reminder")
                         .run(new JSONObject().put("id", clock.id()).put("minutes", 120)).proposal() != null,
                 "an explicit reminder request still proposes");

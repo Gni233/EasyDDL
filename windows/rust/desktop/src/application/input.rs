@@ -184,6 +184,12 @@ impl App {
                 match self.nav.page {
                     Page::Agenda if self.agenda.showing_list && self.agenda.narrow => LIST,
                     Page::Agenda => READER,
+                    Page::Health if self.sources.history => HISTORY,
+                    Page::Health if self.sources.managing
+                        || self.sources.narrow && self.sources.detail_open =>
+                    {
+                        CONNECTION
+                    }
                     Page::Health => SOURCES,
                     Page::Intake => THREAD,
                 }
@@ -213,7 +219,11 @@ impl App {
             }
         } else if self.nav.page == Page::Agenda {
             if matches!(key, VK_UP | VK_DOWN) {
-                if let Some(id) = self.agenda.neighbor(key == VK_UP) {
+                let selected = self
+                    .next
+                    .and_then(Next::picked_item)
+                    .or(self.agenda.selected);
+                if let Some(id) = self.agenda.neighbor(selected, key == VK_UP) {
                     self.act(Act::Pick(id))?;
                 }
             } else if matches!(key, VK_LEFT | VK_RIGHT) {

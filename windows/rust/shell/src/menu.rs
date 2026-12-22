@@ -8,6 +8,8 @@ use windows_sys::Win32::{
 
 const OPEN: u32 = 1;
 const EXIT: u32 = 2;
+const CARD_SETTINGS: u32 = 3;
+const EMPTY: u32 = 4;
 const ROW: u32 = 10;
 
 struct Popup(HMENU);
@@ -27,21 +29,30 @@ impl Popup {
         let popup = Self(menu);
         popup.entry(OPEN, "打开 EasyDDL")?;
         unsafe { SetMenuDefaultItem(menu, OPEN, 0) };
-        if !rows.is_empty() {
-            popup.separator()?;
+        popup.separator()?;
+        if rows.is_empty() {
+            popup.entry_with_flags(EMPTY, "暂无可显示的近期事项", MF_GRAYED)?;
+        } else {
             for (index, row) in rows.iter().enumerate() {
                 popup.entry(ROW + index as u32, &row.label)?;
             }
         }
+        popup.separator()?;
+        popup.entry(CARD_SETTINGS, "桌面卡片设置…")?;
         popup.separator()?;
         popup.entry(EXIT, "退出 EasyDDL（停止卡片和提醒）")?;
         Some(popup)
     }
 
     fn entry(&self, id: u32, text: &str) -> Option<()> {
+        self.entry_with_flags(id, text, MF_ENABLED)
+    }
+
+    fn entry_with_flags(&self, id: u32, text: &str, flags: MENU_ITEM_FLAGS) -> Option<()> {
         // Titles can contain literal ampersands, which Win32 treats as hotkeys.
         let label = wide(text.replace('&', "&&"));
-        (unsafe { AppendMenuW(self.0, MF_STRING, id as usize, label.as_ptr()) } != 0).then_some(())
+        (unsafe { AppendMenuW(self.0, MF_STRING | flags, id as usize, label.as_ptr()) } != 0)
+            .then_some(())
     }
 
     fn separator(&self) -> Option<()> {
@@ -52,6 +63,7 @@ impl Popup {
 fn select(rows: &[TrayRow], command: u32) -> Option<Event> {
     match command {
         OPEN => Some(Event::Activate),
+        CARD_SETTINGS => Some(Event::CardSettings),
         EXIT => Some(Event::Exit),
         id if id >= ROW => rows.get((id - ROW) as usize).map(|row| Event::Open {
             id: row.id,
@@ -142,7 +154,7 @@ mod tests {
                 },
             ];
             let popup = Popup::new(&rows).unwrap();
-            let text = |id| {
+            let text = |popup: &Popup, id| {
                 let mut buffer = [0u16; 150];
                 let count = unsafe {
                     GetMenuStringW(
@@ -155,11 +167,12 @@ mod tests {
                 };
                 String::from_utf16(&buffer[..count as usize]).unwrap()
             };
-            assert_eq!(unsafe { GetMenuItemCount(popup.0) }, 6);
-            assert_eq!(text(OPEN), "打开 EasyDDL");
-            assert_eq!(text(ROW), "明天   物理 && 数学📚");
-            assert_eq!(text(ROW + 1), "后天   阅读报告");
-            assert_eq!(text(EXIT), "退出 EasyDDL（停止卡片和提醒）");
+            assert_eq!(unsafe { GetMenuItemCount(popup.0) }, 8);
+            assert_eq!(text(&popup, OPEN), "打开 EasyDDL");
+            assert_eq!(text(&popup, ROW), "明天   物理 && 数学📚");
+            assert_eq!(text(&popup, ROW + 1), "后天   阅读报告");
+            assert_eq!(text(&popup, CARD_SETTINGS), "桌面卡片设置…");
+            assert_eq!(text(&popup, EXIT), "退出 EasyDDL（停止卡片和提醒）");
             assert_eq!(
                 select(&rows, ROW + 1),
                 Some(Event::Open {
@@ -172,7 +185,11 @@ mod tests {
             assert_eq!(select(&rows, OPEN), Some(Event::Activate));
             assert_eq!(select(&rows, EXIT), Some(Event::Exit));
             let empty = Popup::new(&[]).unwrap();
-            assert_eq!(unsafe { GetMenuItemCount(empty.0) }, 3);
+            assert_eq!(unsafe { GetMenuItemCount(empty.0) }, 7);
+            assert_eq!(text(&empty, EMPTY), "暂无可显示的近期事项");
+            assert_ne!(unsafe { GetMenuState(empty.0, EMPTY, MF_BYCOMMAND) } & MF_GRAYED, 0);
+            assert_eq!(select(&[], EMPTY), None);
+            assert_eq!(select(&[], CARD_SETTINGS), Some(Event::CardSettings));
         });
     }
 

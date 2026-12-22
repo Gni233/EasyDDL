@@ -107,7 +107,8 @@ impl Interaction {
         self.hover = None;
         self.focus = None;
         self.keyboard = false;
-        self.drag = None;
+        // Escape or a layout change may reset focus while the button is held.
+        self.cancel_press();
     }
     pub fn release(&mut self) {
         self.wheel = None;
@@ -266,6 +267,26 @@ mod tests {
         );
         input.release();
         assert_eq!(input.wheel_zone(&expanded, POINT), Some(1));
+    }
+    #[test]
+    fn escape_style_focus_reset_cancels_press_on_same_target() {
+        let mut map = layout(110.);
+        let mut input = Interaction::default();
+        map.targets.push(Target {
+            id: 1,
+            rect: rect(1., 120., 80., 80.),
+            action: 17,
+            enabled: true,
+            zone: 2,
+        });
+
+        input.press(&map, POINT, 10);
+        input.reset_focus();
+        assert!(input.up(&map, POINT).is_none());
+
+        // A deliberate new press can still activate the same control.
+        input.press(&map, POINT, 20);
+        assert_eq!(input.up(&map, POINT), Some(17));
     }
     #[test]
     fn mouse_release_cannot_invoke_replacement() {

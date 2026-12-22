@@ -2,7 +2,15 @@ use super::*;
 
 impl App {
     pub(super) fn request(&mut self, next: Next) -> Result {
-        if self.closing || self.next.is_some() {
+        if self.closing {
+            return Ok(());
+        }
+        if let Some(waiting) = self.next.as_mut() {
+            // The in-flight leave check is for the current item, not its
+            // destination. Keep one check/prompt, but honor the newest pick.
+            if self.dialog.is_none() {
+                waiting.replace_waiting_pick(next);
+            }
             return Ok(());
         }
         if matches!(next, Next::Quit | Next::Hide)
@@ -36,6 +44,7 @@ impl App {
             }
             Next::Route(p) => self.go(p)?,
             Next::List => {
+                self.detail_arrival.clear();
                 self.agenda.showing_list = true;
                 self.agenda.reveal = true;
                 self.input.reset_focus();
@@ -43,8 +52,12 @@ impl App {
             Next::Pick(id, answer) => {
                 self.go(Page::Agenda)?;
                 let id = id.filter(|id| self.agenda.book.item(*id).is_some());
-                if id.is_some() {
-                    self.choose(id, true, answer);
+                if let Some(id) = id {
+                    let opening = self.agenda.selected != Some(id) || self.agenda.showing_list;
+                    self.choose(Some(id), true, answer);
+                    if opening && self.motion && self.theme.style.motion {
+                        self.detail_arrival.start(id, self.clock.now());
+                    }
                 }
             }
             Next::Summary => {
@@ -77,6 +90,7 @@ impl App {
 
     pub(super) fn go(&mut self, page: Page) -> Result {
         if self.nav.page != page {
+            self.detail_arrival.clear();
             if self.nav.page == Page::Intake && self.intake.edited {
                 self.chat(Chat::Draft(self.intake.text.clone()));
             }

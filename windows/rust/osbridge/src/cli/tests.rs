@@ -37,6 +37,36 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn dpapi_draft_can_be_created_and_atomically_replaced_past_max_path() {
+    use std::os::windows::ffi::OsStrExt;
+
+    let fixture = Fixture::new();
+    let root = fixture.0.parent().unwrap().parent().unwrap();
+    let one = root.join(format!("manual-{}", "a".repeat(120)));
+    let two = one.join(format!("\u{8bfe}\u{7a0b}-{}", "b".repeat(120)));
+    let final_path = two.join("sample.dpapi");
+    assert!(final_path.as_os_str().encode_wide().count() >= 260);
+
+    let results = (|| -> Result<_, String> {
+        let absent = read_draft(&final_path)?;
+        crate::write_draft(&final_path, "synthetic first draft")?;
+        let initial = read_draft(&final_path)?;
+        crate::write_draft(&final_path, "synthetic revised draft")?;
+        let revised = read_draft(&final_path)?;
+        Ok((absent, initial, revised, fs::read_dir(&two).unwrap().count()))
+    })();
+    let _ = fs::remove_file(&final_path);
+    let _ = fs::remove_dir(&two);
+    let _ = fs::remove_dir(&one);
+
+    let (absent, initial, revised, files) = results.unwrap();
+    assert_eq!(absent, "");
+    assert_eq!(initial, "synthetic first draft");
+    assert_eq!(revised, "synthetic revised draft");
+    assert_eq!(files, 1, "temporary rename files must not remain");
+}
+
+#[test]
 fn foreign_commands_leave_streams_untouched_and_invalid_arity_is_usage() {
     let mut output = Vec::new();
     let mut input = b"unchanged".as_slice();

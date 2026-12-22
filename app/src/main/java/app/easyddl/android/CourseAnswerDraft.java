@@ -38,7 +38,8 @@ final class CourseAnswerDraft {
         this.assignment = assignment;
         token = UUID.randomUUID().toString().replace("-", "");
         String asset;
-        try { asset = CourseSync.asset(host, "chaoxing-local-draft.js").replace("__EASYDDL_DRAFT_TOKEN__", token); }
+        try { asset = CourseSync.asset(host, "chaoxing-local-draft.js").replace("__EASYDDL_DRAFT_TOKEN__", token)
+                    .replace("__EASYDDL_DRAFT_APPEARANCE__", "android"); }
         catch (IOException unavailable) { asset = null; }
         script = asset == null || detailScript == null ? asset
                 : "(() => { const easyDdlReadCourseSubmission = () => { const easyDdlSubmissionStatusOnly = true; return "

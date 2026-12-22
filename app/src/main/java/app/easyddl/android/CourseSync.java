@@ -44,7 +44,7 @@ final class CourseSync {
     }
 
     record NoticeReview(CourseBackfill.Target target, String scope, Map<Long, String> keys) {}
-    record FirstImport(Provider provider, String action, String detail) {}
+    record FirstImport(Provider provider, FirstImportCopy copy, FirstImportCopy.GuideCopy guideCopy) {}
 
     record SourceHealth(boolean active, boolean connected, String state, Coverage attempt, Coverage complete, String scope) {}
     record Coverage(long at, String term, int checked, int total, String scope) {
@@ -151,32 +151,30 @@ final class CourseSync {
         String key = provider.name();
         String state = state(provider);
         String scope = CourseProgress.hash(CourseReview.scope(rule, provider, Set.of()));
-        if (state.equals(State.LOGIN.name())) return new FirstImport(provider, "登录" + provider.label, "");
+        if (state.equals(State.LOGIN.name())) return card(provider, FirstImportCopy.State.LOGIN, -1, -1);
         if (!scope.equals(values.getString(key + ".scope", ""))) return continueImport(provider);
 
         if (state.equals(State.UNAVAILABLE.name())) {
-            return new FirstImport(provider, "重试" + provider.label, "课程页暂不可用");
+            return card(provider, FirstImportCopy.State.UNAVAILABLE, -1, -1);
         }
         if (state.equals(State.PARTIAL.name())) {
-            return new FirstImport(provider, "重新检查" + provider.label, incompleteImport(
-                    values.getInt(key + ".attemptChecked", -1), values.getInt(key + ".attemptTotal", -1)));
+            return card(provider, FirstImportCopy.State.PARTIAL,
+                    values.getInt(key + ".attemptChecked", -1), values.getInt(key + ".attemptTotal", -1));
         }
         if (!state.equals(State.READY.name()) || values.getLong(key + ".success", 0) <= 0
                 || !scope.equals(values.getString(key + ".successScope", scope))) return continueImport(provider);
         int checked = values.getInt(key + ".checked", -1);
         int total = values.getInt(key + ".total", -1);
-        String detail = checked != total || total < 0 ? incompleteImport(checked, total)
-                : total > 0 ? "上次检查了 " + checked + " 门课，当前没有待处理作业" : "当前学期没有读到课程";
-        return new FirstImport(provider, "重新检查" + provider.label, detail);
+        return card(provider, FirstImportCopy.State.CHECKED, checked, total);
     }
 
     private static FirstImport continueImport(Provider provider) {
-        return new FirstImport(provider, "继续连接" + provider.label, "");
+        return card(provider, FirstImportCopy.State.CONTINUE, -1, -1);
     }
 
-    private static String incompleteImport(int checked, int total) {
-        return checked >= 0 && total >= checked && total > 0
-                ? "已检查 " + checked + " / " + total + " 门课，仍有课程待核对" : "还有课程待核对";
+    private static FirstImport card(Provider provider, FirstImportCopy.State state, int checked, int total) {
+        return new FirstImport(provider, FirstImportCopy.forState(state, provider.label, checked, total),
+                FirstImportCopy.forGuide(state, provider.label, checked, total));
     }
 
     CourseChecks.Detail checkDetail(InboxStore.Entry item, Intake.Rule rule, Provider checking, long now) {

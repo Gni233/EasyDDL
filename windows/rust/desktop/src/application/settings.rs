@@ -8,6 +8,7 @@ impl App {
             self.input.scroll(PREFERENCES).top();
         }
         if self.settings.section.is_none() {
+            self.settings.reading_options = false;
             self.settings.entered = self.clock.now();
             self.window.focus();
             self.input.reset_focus();
@@ -160,6 +161,16 @@ impl App {
             ResetStyle => {
                 crate::view::Theme::reset(&self.dir)?;
                 self.appearance()?;
+            }
+            ReadingOptions => {
+                self.settings.reading_options = !self.settings.reading_options;
+            }
+            TextScale(_) | InterfaceMotion => {
+                let mut style = easyddl_appearance::InterfaceStyle::try_read(&self.dir)?;
+                if change_reading_style(&mut style, op) {
+                    style.save(&self.dir)?;
+                    self.appearance()?;
+                }
             }
             Model => self.model_dialog()?,
             Usage => self.show(Dialog::info("模型用量", self.model.usage().describe())),
@@ -349,5 +360,53 @@ impl App {
         }
         self.dirty = true;
         Ok(())
+    }
+}
+
+/// Mutate only the existing persisted field addressed by these manual controls.
+fn change_reading_style(style: &mut easyddl_appearance::InterfaceStyle, op: Pref) -> bool {
+    match op {
+        Pref::TextScale(size)
+            if crate::preferences::TEXT_SCALES.contains(&size) && style.text != size =>
+        {
+            style.text = size;
+            true
+        }
+        Pref::InterfaceMotion => {
+            style.motion = !style.motion;
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+    use easyddl_appearance::InterfaceStyle;
+
+    #[test]
+    fn manual_reading_options_preserve_custom_nonpreset_values_until_changed() {
+        let initial = InterfaceStyle {
+            text: 107,
+            spacing: 112,
+            width: 680,
+            panes: "list-top".into(),
+            ..InterfaceStyle::default()
+        };
+        let mut style = initial.clone();
+        assert!(!change_reading_style(&mut style, Pref::TextScale(90)));
+        assert_eq!(style, initial);
+        assert!(change_reading_style(&mut style, Pref::InterfaceMotion));
+        assert_eq!(
+            style,
+            InterfaceStyle { motion: false, ..initial.clone() }
+        );
+        assert!(change_reading_style(&mut style, Pref::TextScale(120)));
+        assert!(!change_reading_style(&mut style, Pref::TextScale(120)));
+        assert_eq!(
+            style,
+            InterfaceStyle { text: 120, motion: false, ..initial }
+        );
     }
 }
