@@ -13,7 +13,7 @@ import java.util.TreeMap;
 
 /** Local delivery thresholds for both single and repeated reminders. */
 public final class ReminderProgress {
-    private record Delivery(long deadline, long at) {}
+    private record Delivery(long deadline, long at, boolean markerAware) {}
 
     private final Path file;
     private final Map<Long, Delivery> sent = new TreeMap<>();
@@ -25,14 +25,16 @@ public final class ReminderProgress {
         try (var input = Files.newBufferedReader(progress.file)) {
             for (String line; (line = input.readLine()) != null; ) {
                 var fields = line.split("\t");
-                if (fields.length != 3) continue;
+                if (fields.length != 3 && (fields.length != 4 || !"v2".equals(fields[3]))) continue;
                 try {
                     long id = Long.parseLong(fields[0]);
                     long deadline = Long.parseLong(fields[1]);
                     long at = Long.parseLong(fields[2]);
                     // A recovered journal can contain several stages for the same deadline.
                     // Keep the highest stage even if an older row comes last.
-                    if (id > 0 && deadline > now && at > 0 && at < deadline) progress.record(id, deadline, at);
+                    if (id > 0 && deadline > now && at > 0 && at < deadline) {
+                        progress.record(id, deadline, at, fields.length == 4);
+                    }
                 } catch (NumberFormatException corruptRow) {
                     // Leave other items' receipts intact.
                 }
@@ -52,16 +54,20 @@ public final class ReminderProgress {
 
     /** A legacy receipt without a threshold suppresses the entire matching deadline. */
     public long through(long id, long deadline, Long legacySentFor) {
-        long recorded = through(id, deadline);
-        return recorded > 0 ? recorded : Objects.equals(legacySentFor, deadline) ? deadline : 0L;
+        var delivery = sent.get(id);
+        boolean sameDeadline = delivery != null && delivery.deadline == deadline;
+        // Older builds only journaled repeated reminders; a later single reminder could leave the
+        // earlier three-column row behind. Only explicit v2 provenance may override that marker.
+        if (Objects.equals(legacySentFor, deadline) && (!sameDeadline || !delivery.markerAware)) return deadline;
+        return sameDeadline ? delivery.at : 0L;
     }
 
     /** Migrate only a legacy receipt whose effective plan really changed, without replaying earlier times. */
     public boolean seedChangedPlan(long id, long deadline, Long legacySentFor,
                                    List<Integer> before, List<Integer> after, long changeTime) {
         if (changeTime <= 0 || changeTime >= deadline || !Objects.equals(legacySentFor, deadline)
-                || through(id, deadline) > 0 || effectiveLeads(before).equals(effectiveLeads(after))) return false;
-        record(id, deadline, changeTime);
+                || through(id, deadline, legacySentFor) != deadline || effectiveLeads(before).equals(effectiveLeads(after))) return false;
+        recordSingle(id, deadline, changeTime);
         return true;
     }
 
@@ -70,7 +76,22 @@ public final class ReminderProgress {
     }
 
     public void record(long id, long deadline, long at) {
-        if (at > through(id, deadline)) sent.put(id, new Delivery(deadline, at));
+        record(id, deadline, at, false);
+    }
+
+    /** A successful single reminder (or explicit plan migration) establishes marker-aware provenance. */
+    public void recordSingle(long id, long deadline, long at) {
+        record(id, deadline, at, true);
+    }
+
+    private void record(long id, long deadline, long at, boolean markerAware) {
+        if (id <= 0 || at <= 0 || at >= deadline) return;
+        var previous = sent.get(id);
+        if (previous != null && previous.deadline == deadline) {
+            sent.put(id, new Delivery(deadline, Math.max(previous.at, at), previous.markerAware || markerAware));
+        } else {
+            sent.put(id, new Delivery(deadline, at, markerAware));
+        }
     }
 
     public void save(long now) throws IOException {
@@ -81,6 +102,7 @@ public final class ReminderProgress {
                 for (var entry : sent.entrySet()) {
                     var delivery = entry.getValue();
                     output.write(entry.getKey() + "\t" + delivery.deadline + "\t" + delivery.at);
+                    if (delivery.markerAware) output.write("\tv2");
                     output.newLine();
                 }
             }

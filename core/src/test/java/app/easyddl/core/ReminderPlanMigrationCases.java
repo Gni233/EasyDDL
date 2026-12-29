@@ -34,12 +34,44 @@ public final class ReminderPlanMigrationCases {
             long moved = deadline + 3600000L;
             require(Objects.equals(ReminderSchedule.pending(moved, List.of(120), progress.through(1, moved, deadline), next), moved - 2 * 3600000L),
                     "changed deadline has independent receipt");
-            progress.record(2, deadline, deadline - 24 * 3600000L);
+            progress.recordSingle(2, deadline, deadline - 24 * 3600000L);
             require(Objects.equals(ReminderSchedule.pending(deadline, List.of(120), progress.through(2, deadline, deadline), now), next),
                     "single delivery with accurate receipt permits a later lead");
             require(ReminderSchedule.pending(deadline, List.of(0), progress.through(2, deadline, deadline), now) == null,
                     "disabled plan does not emit a notification");
-            System.out.println("PASS reminder plan legacy edit, receipt reboot, new lead, deadline and disabled rules");
+            // Historical v1 combination: 24h repeated receipt is followed by a 1h single receipt
+            // that updated only the deadline marker. Never resurrect the 1h notification on upgrade.
+            long early = deadline - 24 * 3600000L, last = deadline - 3600000L;
+            Files.writeString(journal, "3\t" + deadline + "\t" + early + "\n");
+            progress = ReminderProgress.read(directory, last);
+            require(progress.through(3, deadline, deadline) == deadline, "old mixed journal is not trusted over the single marker");
+            require(ReminderSchedule.pending(deadline, List.of(60), progress.through(3, deadline, deadline), last) == null,
+                    "old single receipt never duplicates even with older repeated progress");
+            require(!progress.seedChangedPlan(3, deadline, deadline, List.of(60), List.of(60, 60), last),
+                    "same effective plan preserves old suppression");
+            require(progress.seedChangedPlan(3, deadline, deadline, List.of(60), List.of(15), last),
+                    "real plan edit seeds v2 through change time");
+            long later = deadline - 15 * 60_000L;
+            require(Objects.equals(ReminderSchedule.pending(deadline, List.of(60,15), progress.through(3, deadline, deadline), last), later),
+                    "new future threshold can fire without replaying old receipt");
+            progress.save(last);
+            require(Files.readString(journal).contains("\tv2"), "migration persists provenance");
+            progress = ReminderProgress.read(directory, last);
+            progress.record(3, deadline, later);
+            progress.save(later);
+            progress = ReminderProgress.read(directory, later);
+            require(progress.through(3, deadline, deadline) == later, "ordinary repeated receipt retains v2 provenance");
+            require(ReminderSchedule.pending(deadline, List.of(15), progress.through(3, deadline, deadline), later) == null,
+                    "new receipt is not repeated after restart");
+            progress.record(4, deadline, early);
+            progress.save(later);
+            require(Files.readString(journal).lines().anyMatch(line -> line.equals("4\t" + deadline + "\t" + early)),
+                    "ordinary legacy-compatible repeated receipt is still three fields");
+            progress.recordSingle(5, deadline, last);
+            progress.save(later);
+            progress = ReminderProgress.read(directory, later);
+            require(progress.through(5, deadline, deadline) == last, "new single receipt has trustworthy v2 provenance");
+            System.out.println("PASS reminder plan legacy edit, mixed receipts, v2 reboot, new lead, deadline and disabled rules");
         } finally {
             Files.deleteIfExists(journal);
             Files.delete(directory);

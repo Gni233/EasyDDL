@@ -3217,7 +3217,8 @@ final class InboxStore extends SQLiteOpenHelper {
                 values.put("remind_sent_due", current.deadline());
                 if (database.update("entries", values, "id = ?", new String[]{id}) != 1) return false;
             }
-            progress.record(current.entry().id(), current.deadline(), current.at());
+            if (current.repeated()) progress.record(current.entry().id(), current.deadline(), current.at());
+            else progress.recordSingle(current.entry().id(), current.deadline(), current.at());
             progress.save(now);
             database.setTransactionSuccessful();
             return true;
