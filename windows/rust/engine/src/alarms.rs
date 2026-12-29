@@ -90,6 +90,26 @@ impl Alarms {
         }
         Ok(())
     }
+    /// Write a conservative legacy receipt before the updated inbox is committed.
+    /// If that commit fails, the seed still covers the entire original plan.
+    pub fn reconcile_plan(
+        &mut self,
+        before: &Inbox,
+        after: &Inbox,
+        dir: &Path,
+        now: i64,
+    ) -> Result<(), String> {
+        let mut staged = self.progress.clone();
+        if timers::seed_changed_plans(before, after, &mut staged, now) {
+            if self.progress_error {
+                return Err("暂时无法读取提醒记录，请在恢复后重试提醒设置。".into());
+            }
+            let data = staged.encode(now);
+            easyddl_store::atomic_write(&dir.join(timers::PROGRESS_FILE), data.as_bytes())?;
+            self.progress = staged;
+        }
+        Ok(())
+    }
     pub fn committed(&mut self) {
         self.accepted.clear();
     }

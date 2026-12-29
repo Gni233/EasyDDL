@@ -28,6 +28,8 @@ EasyDDL 是一款面向学生的作业截止日期（DDL）工具。平时在 **
 
 ## 下载
 
+**当前版本：0.6.2。** 本次为可靠性修复，详细变更见 [版本记录](CHANGELOG.md)。
+
 打开 [最新正式版](https://github.com/Gni233/EasyDDL/releases/latest) 选择安装包。Windows 日常使用推荐 EXE 安装版，Android 下载 APK。
 
 | 文件 | 适用场景 |

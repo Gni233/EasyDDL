@@ -38,12 +38,16 @@ public final class Reminders extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         String action = intent.getAction();
         boolean alarm = ALARM.equals(action);
-        if (!alarm && !Intent.ACTION_BOOT_COMPLETED.equals(action) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
+        boolean clockChanged = Intent.ACTION_TIME_CHANGED.equals(action) || Intent.ACTION_TIMEZONE_CHANGED.equals(action);
+        if (!alarm && !clockChanged && !Intent.ACTION_BOOT_COMPLETED.equals(action) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) return;
         Context app = context.getApplicationContext();
         PendingResult pending = goAsync();
         SCHEDULER.execute(() -> {
             try {
-                refreshSchedules(app, alarm);
+                // The clock can change reminder-rule weekdays without changing the stored deadline.
+                // Replan alarms only; a time change is not a request for course/feed network sync.
+                if (clockChanged) rescheduleAlarm(app);
+                else refreshSchedules(app, alarm);
             } finally {
                 pending.finish();
             }

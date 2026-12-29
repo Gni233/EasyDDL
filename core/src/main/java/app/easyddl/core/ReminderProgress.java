@@ -7,9 +7,11 @@ import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Map;
+import java.util.List;
+import java.util.Objects;
 import java.util.TreeMap;
 
-/** Local delivery times for items with more than one reminder. */
+/** Local delivery thresholds for both single and repeated reminders. */
 public final class ReminderProgress {
     private record Delivery(long deadline, long at) {}
 
@@ -46,6 +48,25 @@ public final class ReminderProgress {
     public long through(long id, long deadline) {
         var delivered = sent.get(id);
         return delivered != null && delivered.deadline == deadline ? delivered.at : 0L;
+    }
+
+    /** A legacy receipt without a threshold suppresses the entire matching deadline. */
+    public long through(long id, long deadline, Long legacySentFor) {
+        long recorded = through(id, deadline);
+        return recorded > 0 ? recorded : Objects.equals(legacySentFor, deadline) ? deadline : 0L;
+    }
+
+    /** Migrate only a legacy receipt whose effective plan really changed, without replaying earlier times. */
+    public boolean seedChangedPlan(long id, long deadline, Long legacySentFor,
+                                   List<Integer> before, List<Integer> after, long changeTime) {
+        if (changeTime <= 0 || changeTime >= deadline || !Objects.equals(legacySentFor, deadline)
+                || through(id, deadline) > 0 || effectiveLeads(before).equals(effectiveLeads(after))) return false;
+        record(id, deadline, changeTime);
+        return true;
+    }
+
+    private static List<Integer> effectiveLeads(List<Integer> leads) {
+        return leads.stream().filter(value -> value != null && value > 0).distinct().sorted().collect(java.util.stream.Collectors.toList());
     }
 
     public void record(long id, long deadline, long at) {

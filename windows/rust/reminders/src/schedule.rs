@@ -147,16 +147,11 @@ impl Schedule {
         }
         let date = target_date(&self.resolver, item, now)?;
         let deadline = date.exact_time()?;
-        // A legacy single-send receipt for this deadline also covers a later
-        // switch to a multi-stage plan. A new deadline gets a fresh schedule.
-        if item.reminded == Some(deadline) {
-            return None;
-        }
         let display =
             self.resolver
                 .rules
                 .display_on_with_default(item, Some(date.day), self.default_minutes);
-        let through = progress.through(item.id, deadline);
+        let through = progress.through_with_legacy(item.id, deadline, item.reminded);
         let at = next_occurrence(Some(deadline), &display.reminders, through, now)?;
         let heading = match item.kind.as_str() {
             "SCHEDULE" => "日程即将开始",
@@ -238,9 +233,56 @@ pub fn next_wake(inbox: &Inbox, progress: &Progress, rows: &[CardRow], now: i64)
         .min()
 }
 
+/// Conservatively migrate legacy receipts only when the effective plan changes.
+/// Keep all original planned instants suppressed even if the clock ran backward
+/// or the inbox write fails after the local journal was persisted.
+pub fn seed_changed_plans(
+    before: &Inbox,
+    after: &Inbox,
+    progress: &mut Progress,
+    now: i64,
+) -> bool {
+    if now <= 0 || before == after {
+        return false;
+    }
+    let old = Schedule::new(before);
+    let new = Schedule::new(after);
+    let mut changed = false;
+    for item in &after.items {
+        let Some(deadline) = item.reminded.filter(|&deadline| deadline > now) else {
+            continue;
+        };
+        if progress.overrides_legacy(item.id, deadline) {
+            continue;
+        }
+        let Some(previous) = before
+            .item(item.id)
+            .filter(|i| i.reminded == Some(deadline))
+        else {
+            continue;
+        };
+        let (Some(old_date), Some(new_date)) = (
+            target_date(&old.resolver, previous, now),
+            target_date(&new.resolver, item, now),
+        ) else {
+            continue;
+        };
+        if old_date.exact_time() != Some(deadline) || new_date.exact_time() != Some(deadline) {
+            continue;
+        }
+        let old_plan = old.planned(previous, old_date);
+        if old_plan != new.planned(item, new_date) {
+            let seed = old_plan.iter().copied().max().unwrap_or(now).max(now);
+            changed |= progress.record_with_legacy(item.id, deadline, seed, true);
+        }
+    }
+    changed
+}
+
 /// Call only on a successful delivery. Re-read the current plan so a late tray
 /// callback cannot consume a replacement deadline or an alert that is not due.
-/// On true persist just the changed journal (repeated) or inbox (single).
+/// Persist the journal for both single and repeated sends; retain the legacy
+/// inbox marker on a single send for readers of an older local format.
 #[must_use]
 pub fn acknowledge(inbox: &mut Inbox, progress: &mut Progress, sent: &Reminder, now: i64) -> bool {
     if sent.at > now || sent.deadline <= now {
@@ -255,18 +297,16 @@ pub fn acknowledge(inbox: &mut Inbox, progress: &mut Progress, sent: &Reminder, 
     if current.key != sent.key() || current.repeated != sent.repeated {
         return false;
     }
-    if current.repeated {
-        let changed = progress.record(sent.id, sent.deadline, sent.at);
-        if changed {
-            progress.prune(now);
-        }
-        changed
-    } else if let Some(item) = inbox.item_mut(sent.id) {
-        item.reminded = Some(sent.deadline);
-        true
-    } else {
-        false
+    if !progress.record_with_legacy(sent.id, sent.deadline, sent.at, !current.repeated) {
+        return false;
     }
+    progress.prune(now);
+    if !current.repeated {
+        if let Some(item) = inbox.item_mut(sent.id) {
+            item.reminded = Some(sent.deadline);
+        }
+    }
+    true
 }
 
 /// Configured times for the detail pane, including sample previews. This is

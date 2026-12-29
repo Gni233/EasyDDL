@@ -6,6 +6,7 @@ import app.easyddl.core.AgendaSelection;
 import app.easyddl.core.ChatGroups;
 import app.easyddl.core.CourseProgress;
 import app.easyddl.core.NotificationReplay;
+import app.easyddl.core.NotificationProfilePolicy;
 import app.easyddl.core.SourceCoverage;
 
 import android.app.Notification;
@@ -50,7 +51,7 @@ public final class NotificationCapture extends NotificationListenerService {
             task -> writer.schedule(task, 1, TimeUnit.SECONDS), this::retryActive);
 
     private record Payload(Intake.Source source, String origin, String group, String text, long at,
-                           CourseChatGroups.Observation conversation, boolean approvalEnvelope) {}
+                           CourseChatGroups.Observation conversation, boolean approvalEnvelope, boolean trustedMessageTime) {}
 
     @Override public void onListenerConnected() {
         super.onListenerConnected();
@@ -214,7 +215,7 @@ public final class NotificationCapture extends NotificationListenerService {
         var namedGroups = new LinkedHashSet<CourseChatGroups.Observation>();
         String group = named.chat() ? ChatGroups.key(named.identity()) : "";
         for (var posted : active) {
-            if (!android.os.Process.myUserHandle().equals(posted.getUser())) continue;
+            if (!localProfile(posted)) continue;
             var actual = source(posted);
             if (named.chat() && actual == source) {
                 var conversation = chatConversation(posted, ranking);
@@ -254,7 +255,7 @@ public final class NotificationCapture extends NotificationListenerService {
                         if (named.chat()) {
                             if (payload.conversation != null) CourseChatGroups.observe(context, source, List.of(payload.conversation));
                             result = store.captureNotification(source, payload.origin, payload.group, payload.text, payload.at,
-                                    payload.conversation, named.kind(), named.chatPlatform());
+                                    payload.conversation, named.kind(), named.chatPlatform(), payload.trustedMessageTime);
                         } else {
                             result = store.captureAppNotification(binding, payload.origin, payload.text, payload.at, named.kind(), payload.approvalEnvelope);
                         }
@@ -341,6 +342,7 @@ public final class NotificationCapture extends NotificationListenerService {
         var groups = new EnumMap<Intake.Source, Set<CourseChatGroups.Observation>>(Intake.Source.class);
         var namedGroups = new EnumMap<Intake.Source, Set<CourseChatGroups.Observation>>(Intake.Source.class);
         if (active != null) for (var posted : active) {
+            if (!localProfile(posted)) continue;
             var source = source(posted);
             if (source == null || !selected.containsKey(source)) continue;
             var conversation = chatConversation(posted, ranking);
@@ -445,7 +447,7 @@ public final class NotificationCapture extends NotificationListenerService {
         if (approved.isEmpty()) return true;
         var byApp = new java.util.LinkedHashMap<AppNotice.Binding, Set<Payload>>();
         for (var posted : active) {
-            if (source(posted) != null || !android.os.Process.myUserHandle().equals(posted.getUser())) continue;
+            if (!localProfile(posted) || source(posted) != null) continue;
             var binding = approved.get(posted.getPackageName());
             if (binding == null) continue;
             var messages = payloads(posted, Intake.Source.APP, null);
@@ -470,16 +472,15 @@ public final class NotificationCapture extends NotificationListenerService {
     }
 
     @Override public void onNotificationPosted(StatusBarNotification posted, RankingMap ranking) {
-        enqueue(() -> capturePosted(this, posted, ranking, () -> connected == this));
+        if (localProfile(posted)) enqueue(() -> capturePosted(this, posted, ranking, () -> connected == this));
     }
 
     static void capturePosted(Context context, StatusBarNotification posted, RankingMap ranking, BooleanSupplier attached) {
+        if (!localProfile(posted) || !attached.getAsBoolean()) return;
         var source = source(posted);
-        if (!attached.getAsBoolean()) return;
         var preferences = new Preferences(context);
         if (!preferences.capturing()) return;
         if (source == null) {
-            if (!android.os.Process.myUserHandle().equals(posted.getUser())) return;
             var binding = preferences.appNotices().get(posted.getPackageName());
             if (binding != null) {
                 var messages = payloads(posted, Intake.Source.APP, null);
@@ -584,12 +585,13 @@ public final class NotificationCapture extends NotificationListenerService {
                 String message = text(entry.getCharSequence("text"));
                 if (message.isEmpty()) continue;
                 long sentAt = entry.getLong("time");
-                if (sentAt <= 0 || sentAt > timestamp) {
+                boolean trustedTime = sentAt > 0 && sentAt <= timestamp;
+                if (!trustedTime) {
                     // A repost's time only stands in for the newest message.
                     if (i != messages.length - 1) continue;
                     sentAt = timestamp;
                 }
-                read.add(new Payload(source, origin, group, message, sentAt, courseConversation, false));
+                read.add(new Payload(source, origin, group, message, sentAt, courseConversation, false, trustedTime));
             }
             if (!read.isEmpty()) {
                 return read.stream().sorted(Comparator.comparingLong(Payload::at)).collect(java.util.stream.Collectors.toList());
@@ -614,7 +616,7 @@ public final class NotificationCapture extends NotificationListenerService {
                 && !FORWARDED_APPROVAL.matcher(origin).find() && !FORWARDED_APPROVAL.matcher(body).find()
                 && !FORWARDED_APPROVAL.matcher(text(extras.getCharSequence(Notification.EXTRA_SUB_TEXT))).find()
                 && !FORWARDED_APPROVAL.matcher(text(extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT))).find();
-        return List.of(new Payload(source, origin, group, body, timestamp, courseConversation, approvalEnvelope));
+        return List.of(new Payload(source, origin, group, body, timestamp, courseConversation, approvalEnvelope, false));
     }
 
     private static CourseChatGroups.Observation chatConversation(StatusBarNotification posted, RankingMap ranking) {
@@ -635,13 +637,18 @@ public final class NotificationCapture extends NotificationListenerService {
         return new CourseChatGroups.Observation(group, CourseProgress.hash(app + '\n' + posted.getUser() + '\n' + id));
     }
 
+    private static boolean localProfile(StatusBarNotification posted) {
+        return posted != null && NotificationProfilePolicy.local(android.os.Process.myUserHandle(), posted.getUser());
+    }
+
     private static boolean localNamedIdentity(StatusBarNotification posted) {
-        return android.os.Process.myUserHandle().equals(posted.getUser())
+        return localProfile(posted)
                 && (Build.VERSION.SDK_INT < 29 || posted.getPackageName().equals(posted.getOpPkg()));
     }
 
     private static boolean save(InboxStore store, Payload payload) {
-        return store.captureNotification(payload.source, payload.origin, payload.group, payload.text, payload.at, payload.conversation).added();
+        return store.captureNotification(payload.source, payload.origin, payload.group, payload.text, payload.at,
+                payload.conversation, null, false, payload.trustedMessageTime).added();
     }
 
     private boolean enqueue(Runnable event) {

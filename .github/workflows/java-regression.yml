@@ -46,6 +46,9 @@ jobs:
       - name: Check Android core and the Windows 0.5 compatibility reference
         shell: pwsh
         run: ./tools/Test-Java.ps1
+      - name: Check Android share intent routing
+        shell: pwsh
+        run: node ./tools/Test-AndroidShareRoute.mjs "$env:JAVA_HOME"
 
   android:
     runs-on: ubuntu-latest

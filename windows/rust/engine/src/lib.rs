@@ -482,7 +482,13 @@ impl Actor {
     }
     fn commit(&mut self, now: i64) -> Result<(), String> {
         let was = self.book.published.clone();
-        let res = self.book.commit(&self.config.directory);
+        let res = self
+            .alarms
+            .reconcile_plan(&was, &self.book.value, &self.config.directory, now)
+            .and_then(|()| self.book.commit(&self.config.directory));
+        if res.is_err() {
+            self.book.rollback();
+        }
         if matches!(res, Ok(true)) {
             self.out.send(Event::Saved(self.book.published.clone()));
             self.alarms.next = 0;

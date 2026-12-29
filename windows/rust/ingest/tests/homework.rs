@@ -404,3 +404,41 @@ fn compact_lab_section_aliases_are_distinct_from_other_groups() {
             .can_merge
     );
 }
+
+#[test]
+fn conflicting_official_batch_clears_persisted_due_and_later_exact_reobservation_restores_it() {
+    let mut early = course("合成课程", "合成作业", "137", 88);
+    early.deadline = "2026-12-20 18:00".into();
+    early.due = Some(time(12, 20, 18));
+    early.evidence.body = "合成作业\n截止时间 2026-12-20 18:00".into();
+    early.evidence.key = "synthetic-early".into();
+    let mut late = early.clone();
+    late.deadline = "2026-12-20 20:00".into();
+    late.due = Some(time(12, 20, 20));
+    late.evidence.body = "合成作业\n截止时间 2026-12-20 20:00".into();
+    late.evidence.key = "synthetic-late".into();
+    for rows in [
+        vec![early.clone(), late.clone()],
+        vec![late.clone(), early.clone()],
+    ] {
+        let mut inbox = Inbox::default();
+        capture(&mut inbox, rows, now()).unwrap();
+        assert_eq!(inbox.items.len(), 1);
+        let item = &inbox.items[0];
+        assert!(item.attention && item.due.is_none() && !item.done);
+        let mut day_only = late.clone();
+        day_only.deadline = "2026-12-20".into();
+        day_only.due = None;
+        day_only.evidence.body = "合成作业\n截止时间 2026-12-20".into();
+        day_only.evidence.key = "synthetic-day".into();
+        day_only.evidence.time += 1000;
+        capture(&mut inbox, vec![day_only], now() + 1000).unwrap();
+        assert!(inbox.items[0].attention && inbox.items[0].due.is_none());
+        let mut confirmed = late.clone();
+        confirmed.evidence.time += 2000;
+        capture(&mut inbox, vec![confirmed], now() + 2000).unwrap();
+        assert_eq!(inbox.items.len(), 1);
+        assert_eq!(inbox.items[0].due, late.due);
+        assert!(!inbox.items[0].attention && !inbox.items[0].done);
+    }
+}

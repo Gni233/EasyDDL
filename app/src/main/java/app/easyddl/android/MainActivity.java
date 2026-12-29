@@ -652,8 +652,17 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        var route = incomingRoute(intent);
+        if (route == IncomingRoute.IGNORE) return;
         if (Intent.ACTION_MAIN.equals(intent.getAction())) updates.reopen();
-        if (DeadlineWidget.OPEN.equals(intent.getAction()) || intent.hasExtra(Reminders.OPEN_ENTRY)) {
+        if (route == IncomingRoute.SHARE) {
+            // Preview in place; only a confirmed import may leave the current item.
+            boolean guideWasActive = onboardingActive;
+            handleIntent(intent);
+            if (guideWasActive && !onboardingActive) render(false);
+            return;
+        }
+        if (route == IncomingRoute.WIDGET || route == IncomingRoute.REMINDER) {
             confirmAssignmentLeave(() -> acceptIntent(intent));
         } else acceptIntent(intent);
     }
@@ -1244,20 +1253,38 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void handleIntent(Intent intent) {
-        if (DeadlineWidget.OPEN.equals(intent.getAction()) || intent.hasExtra(Reminders.OPEN_ENTRY)) {
-            timelineDetailMotion.clear();
+    private enum IncomingRoute { MAIN, SHARE, WIDGET, REMINDER, IGNORE }
+
+    private static IncomingRoute incomingRoute(Intent intent) {
+        if (intent == null) return IncomingRoute.IGNORE;
+        String action = intent.getAction();
+        if (DeadlineWidget.OPEN.equals(action)) return IncomingRoute.WIDGET;
+        if (Intent.ACTION_SEND.equals(action)) {
+            CharSequence text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+            return "text/plain".equals(intent.getType()) && text != null && !text.toString().isBlank()
+                    ? IncomingRoute.SHARE : IncomingRoute.IGNORE;
         }
-        // Deep links (share, reminder, widget, external links) must pass the first-use screen untouched.
-        if (onboardingActive && !Intent.ACTION_MAIN.equals(intent.getAction())) completeOnboarding();
-        if (DeadlineWidget.OPEN.equals(intent.getAction())) {
+        if ((action == null || Intent.ACTION_MAIN.equals(action)) && intent.hasExtra(Reminders.OPEN_ENTRY)
+                && intent.getLongExtra(Reminders.OPEN_ENTRY, -1) > 0) {
+            return IncomingRoute.REMINDER;
+        }
+        return Intent.ACTION_MAIN.equals(action) ? IncomingRoute.MAIN : IncomingRoute.IGNORE;
+    }
+
+    private void handleIntent(Intent intent) {
+        // Only a recognized deep link may pass the first-use guide.
+        var route = incomingRoute(intent);
+        if (route == IncomingRoute.IGNORE || route == IncomingRoute.MAIN) return;
+        if (route == IncomingRoute.WIDGET || route == IncomingRoute.REMINDER) timelineDetailMotion.clear();
+        if (onboardingActive) completeOnboarding();
+        if (route == IncomingRoute.WIDGET) {
             openDeadlineWidget(intent);
-        } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
+        } else if (route == IncomingRoute.SHARE) {
             CharSequence share = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
             String subject = intent.getStringExtra(Intent.EXTRA_SUBJECT);
             getWindow().getDecorView().post(() -> importDialog(share == null ? "" : share.toString(), subject));
             setIntent(new Intent(this, MainActivity.class));
-        } else if (intent.hasExtra(Reminders.OPEN_ENTRY)) {
+        } else if (route == IncomingRoute.REMINDER) {
             settingsOpen = false;
             long target = intent.getLongExtra(Reminders.OPEN_ENTRY, -1);
             var entry = target < 0 ? null : store.findOrMerged(target);
@@ -7481,7 +7508,7 @@ public final class MainActivity extends Activity {
     }
 
     private void importDialog(String shared, String subject) {
-        if (isFinishing()) return;
+        if (isFinishing() || isDestroyed()) return;
         LinearLayout content = dialogContent();
         EditText raw = field("粘贴消息、聊天记录或 HTTPS 链接", shared, 4);
         EditText origin = field("来源标题（选填）", subject == null ? "" : subject, 1);
@@ -7498,7 +7525,7 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("导入信息").setView(scrollDialog(content))
                 .setNegativeButton("取消", null).setPositiveButton("收录", null).show();
         ui.styleSettingsDialog(dialog);
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> confirmAssignmentLeave(() -> {
             int position = categoryPicker.getSelectedItemPosition();
             Intake.Kind chosen = position <= 0 ? null : KINDS[position - 1];
             PastedMessages.Prepared prepared;
@@ -7526,7 +7553,7 @@ public final class MainActivity extends Activity {
             int captured = (int) results.stream().filter(InboxStore.Result::added).count();
             int skipped = (int) results.stream().filter(result -> result.id() < 0).count();
             if (prepared.dated() || items.isEmpty()) toast(prepared.receipt(captured, results.size() - captured - skipped, skipped));
-        });
+        }));
     }
 
     private void withdrawIntakePreview() {

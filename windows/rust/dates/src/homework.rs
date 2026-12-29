@@ -89,55 +89,162 @@ impl RevisionDecision {
 }
 
 #[derive(Clone, Copy)]
-struct Formal<'a> {
-    date: Date,
-    transitioned: i64,
-    observed: i64,
-    conflict: bool,
+struct CourseBatch<'a> {
+    at: i64,
+    date: Option<Date>,
     original: &'a Evidence,
+    conflict: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Formal<'a> {
+    transition: CourseBatch<'a>,
+    latest: CourseBatch<'a>,
+    conflict: bool,
+    had_conflict: bool,
 }
 
 fn new_formal_value(old: Date, new: Date) -> bool {
     !old.compatible(new) || old.time.is_none() && new.time.is_some()
 }
 
+fn resolves_formal_conflict(old: Formal<'_>, new: Date) -> bool {
+    // The shared day alone does not settle two conflicting exact clocks.
+    new.time.is_some() || old.transition.date.is_none_or(|prior| prior.day != new.day)
+}
+
+fn course_batch<'a>(at: i64, rows: &mut [(Date, &'a Evidence)]) -> CourseBatch<'a> {
+    rows.sort_by(|(_, a), (_, b)| (&a.key, &a.body, &a.origin).cmp(&(&b.key, &b.body, &b.origin)));
+    let mut selected = rows[0];
+    let mut shared_day = Some(selected.0.day);
+    let mut conflict = false;
+    for &(date, original) in rows.iter() {
+        if shared_day != Some(date.day) {
+            shared_day = None;
+        }
+        if !selected.0.compatible(date) {
+            conflict = true;
+        } else if selected.0.time.is_none() && date.time.is_some() {
+            selected = (date, original);
+        }
+    }
+    CourseBatch {
+        at,
+        date: if conflict {
+            shared_day.map(Date::date_only)
+        } else {
+            Some(selected.0)
+        },
+        original: selected.1,
+        conflict,
+    }
+}
+
 /// Separate the instant a list value changed from its latest refresh. Merely
 /// seeing the old value again cannot undo a later chat amendment.
 fn formal(evidence: &[Evidence]) -> Option<Formal<'_>> {
-    let mut rows: Vec<_> = evidence
+    let mut batches: BTreeMap<i64, Vec<(Date, &Evidence)>> = BTreeMap::new();
+    for source in evidence
         .iter()
         .filter(|e| !e.approximate && e.channel == "CHAOXING")
-        .collect();
-    rows.sort_by_key(|e| e.time);
+    {
+        if let Some(date) = list_date(&source.body, source.time) {
+            batches.entry(source.time).or_default().push((date, source));
+        }
+    }
     let mut current: Option<Formal<'_>> = None;
-    for source in rows {
-        let Some(date) = list_date(&source.body, source.time) else {
-            continue;
-        };
-        let at = source.time;
+    for (at, mut rows) in batches {
+        let next = course_batch(at, &mut rows);
         current = Some(match current {
-            Some(old) if !new_formal_value(old.date, date) => Formal {
-                observed: at,
-                conflict: old.conflict && old.observed == at,
-                ..old
+            _ if next.conflict => Formal {
+                transition: next,
+                latest: next,
+                conflict: true,
+                had_conflict: true,
             },
-            other => Formal {
-                date,
-                transitioned: at,
-                observed: at,
-                conflict: other.is_some_and(|old| at == old.observed),
-                original: source,
+            None => Formal {
+                transition: next,
+                latest: next,
+                conflict: false,
+                had_conflict: false,
+            },
+            Some(old) if old.conflict => {
+                if next
+                    .date
+                    .is_some_and(|date| resolves_formal_conflict(old, date))
+                {
+                    Formal {
+                        transition: next,
+                        latest: next,
+                        conflict: false,
+                        had_conflict: true,
+                    }
+                } else {
+                    Formal {
+                        latest: next,
+                        ..old
+                    }
+                }
+            }
+            Some(old)
+                if old
+                    .transition
+                    .date
+                    .zip(next.date)
+                    .is_some_and(|(previous, new)| new_formal_value(previous, new)) =>
+            {
+                Formal {
+                    transition: next,
+                    latest: next,
+                    ..old
+                }
+            }
+            Some(old) => Formal {
+                latest: next,
+                ..old
             },
         });
     }
     current
 }
 
+/// Propagate a real formal conflict through intake even without a chat amendment.
+fn formal_conflict_decision(course: Option<Formal<'_>>) -> Option<RevisionDecision> {
+    let course = course?;
+    if course.conflict {
+        return Some(RevisionDecision {
+            date: None,
+            revised: false,
+            conflict: true,
+            changed_at: 0,
+            source: "CHAOXING".into(),
+            evidence_key: String::new(),
+        });
+    }
+    course.had_conflict.then(|| RevisionDecision {
+        date: course.transition.date,
+        revised: false,
+        conflict: false,
+        changed_at: course.transition.at,
+        source: course.transition.original.channel.clone(),
+        evidence_key: course.transition.original.key.clone(),
+    })
+}
+
 pub fn reobserved_course_change(previous: &[Evidence], body: &str, at: i64) -> bool {
     let Some(date) = list_date(body, at) else {
         return false;
     };
-    formal(previous).is_some_and(|old| at > old.observed && new_formal_value(old.date, date))
+    formal(previous).is_some_and(|old| {
+        at > old.latest.at
+            && if old.conflict {
+                resolves_formal_conflict(old, date)
+            } else {
+                old.transition
+                    .date
+                    .is_some_and(|previous| new_formal_value(previous, date))
+            }
+    })
 }
 
 fn source_order(channel: &str) -> usize {
@@ -148,6 +255,13 @@ fn source_order(channel: &str) -> usize {
 }
 
 pub fn revision_decision(evidence: &[Evidence]) -> Option<RevisionDecision> {
+    revision_with_formal(evidence, formal(evidence))
+}
+
+fn revision_with_formal(
+    evidence: &[Evidence],
+    course: Option<Formal<'_>>,
+) -> Option<RevisionDecision> {
     let mut originals: BTreeMap<String, &Evidence> = BTreeMap::new();
     let mut established = false;
     for e in evidence.iter().filter(|e| !e.approximate) {
@@ -173,7 +287,7 @@ pub fn revision_decision(evidence: &[Evidence]) -> Option<RevisionDecision> {
         }
     }
     if !established || originals.is_empty() {
-        return None;
+        return formal_conflict_decision(course);
     }
     let mut chosen: Option<(Date, &Evidence)> = None;
     let mut conflict = false;
@@ -197,20 +311,22 @@ pub fn revision_decision(evidence: &[Evidence]) -> Option<RevisionDecision> {
             conflict = false;
         }
     }
-    let (target, publisher) = chosen?;
+    let Some((target, publisher)) = chosen else {
+        return formal_conflict_decision(course);
+    };
     let latest = publisher.time;
-    if let Some(course) = formal(evidence) {
-        if !course.conflict && (conflict || course.transitioned >= latest) {
+    if let Some(course) = course {
+        if !course.conflict && (conflict || course.transition.at >= latest) {
             return Some(RevisionDecision {
-                date: Some(course.date),
+                date: course.transition.date,
                 revised: false,
                 conflict: false,
-                changed_at: course.transitioned,
-                source: course.original.channel.clone(),
-                evidence_key: course.original.key.clone(),
+                changed_at: course.transition.at,
+                source: course.transition.original.channel.clone(),
+                evidence_key: course.transition.original.key.clone(),
             });
         }
-        conflict |= course.conflict && course.observed >= latest;
+        conflict |= course.conflict && course.latest.at >= latest;
     }
     Some(RevisionDecision {
         date: (!conflict).then_some(target),
@@ -231,7 +347,13 @@ fn compatible_detail(evidence: &[Evidence], detail_deadline: i64) -> Option<Date
         return None;
     }
     let date = from_time(detail_deadline, false)?;
-    if formal(evidence).is_some_and(|course| course.conflict || !course.date.compatible(date)) {
+    if formal(evidence).is_some_and(|course| {
+        course.conflict
+            || course
+                .transition
+                .date
+                .is_none_or(|listed| !listed.compatible(date))
+    }) {
         return None;
     }
     Some(date)
@@ -255,7 +377,7 @@ pub(crate) fn learning_reference(
     }
     let reference = match detail_deadline {
         Some(ms) => from_time(ms, false)?,
-        None => current?.date,
+        None => current?.transition.date?,
     };
     let ms = reference.exact_time().filter(|&t| t > 0)?;
     let mut local_course = false;
@@ -292,7 +414,8 @@ pub fn explain_homework(
     markers: &[DeadlineMarker],
     learned: &[TimingRule],
 ) -> DeadlineBasis {
-    if let Some(decision) = revision_decision(evidence) {
+    let course = formal(evidence);
+    if let Some(decision) = revision_with_formal(evidence, course) {
         let Some(date) = decision.date else {
             return DeadlineBasis::conflicting();
         };
@@ -310,9 +433,15 @@ pub fn explain_homework(
         Some(ms) => compatible_detail(evidence, ms),
         None => detail_date(overview, updated),
     };
-    let mut platform = DeadlineBasis::default();
+    let mut platform = course
+        .filter(|listed| !listed.conflict)
+        .and_then(|listed| {
+            listed.latest.date.map(|date| {
+                DeadlineBasis::observed(date, ProofKind::CourseList, listed.latest.original)
+            })
+        })
+        .unwrap_or_default();
     let mut relative = DeadlineBasis::default();
-    let mut last_platform = i64::MIN;
     let mut last_relative = i64::MIN;
     let mut notice = DeadlineBasis::default();
     let mut conflict = false;
@@ -320,12 +449,6 @@ pub fn explain_homework(
     let mut eligible = Vec::new();
     for e in evidence.iter().filter(|e| !e.approximate) {
         if e.channel == "CHAOXING" {
-            if e.time >= last_platform {
-                if let Some(date) = list_date(&e.body, e.time) {
-                    platform = DeadlineBasis::observed(date, ProofKind::CourseList, e);
-                    last_platform = e.time;
-                }
-            }
             if e.time >= last_relative {
                 if let Some(date) = countdown(&e.body, e.time) {
                     relative = DeadlineBasis::observed(date, ProofKind::Countdown, e);

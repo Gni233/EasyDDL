@@ -12,6 +12,7 @@ import app.easyddl.core.AgendaSource;
 import app.easyddl.core.Intake;
 import app.easyddl.core.IntakeProbe;
 import app.easyddl.core.IntakeFeedback;
+import app.easyddl.core.NotificationEvidenceIdentity;
 import app.easyddl.core.PastedMessages;
 import app.easyddl.core.LocalSync;
 import app.easyddl.core.SyncFields;
@@ -101,7 +102,7 @@ final class InboxStore extends SQLiteOpenHelper {
     private static final String LOCAL_DEADLINE = "COALESCE(local_deadline, '') GLOB '[0-9]*'";
     private static final String REMINDER_ELIGIBLE = "done = 0 AND demo = 0";
     private static final String PENDING_REMINDERS = REMINDER_ELIGIBLE + " AND attention = 0 AND NOT (" + LOCAL_DEADLINE + ")"
-            + " AND due > ? AND (remind_sent_due IS NULL OR remind_sent_due != due)"
+            + " AND due > ?"
             + " AND (general_state IS NULL OR general_state NOT GLOB '*\tcalendar:*:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][:\t]*')";
 
     record Entry(long id, Intake.Kind kind, String title, Long due, long updated, boolean done, boolean attention,
@@ -631,7 +632,7 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private long restoreSync(SQLiteDatabase database, UUID portableId, Entry local, LocalSync.Change change, ZoneId zone, long now,
-                             boolean rebound) {
+                             boolean rebound) throws IOException {
         var remote = change.incoming();
         var summary = remote.summary();
         var applied = SyncFields.apply(change, local == null ? null : local.due(), local == null ? null : local.localDeadline(),
@@ -663,6 +664,20 @@ final class InboxStore extends SQLiteOpenHelper {
             }
         }
         database.update("entries", values, "id = ?", new String[]{Long.toString(local.id())});
+        if (change.reminderChanged() && local.reminderSentFor() != null) {
+            var current = find(database, "id", Long.toString(local.id()));
+            var settings = preferences.reminderSettings();
+            var roster = settings.rules().rules().isEmpty() ? null : CourseChatGroups.roster(context);
+            Long previousDeadline = exactDeadline(local, settings.rules(), roster);
+            Long deadline = current == null ? null : exactDeadline(current, settings.rules(), roster);
+            if (deadline != null && Objects.equals(previousDeadline, deadline)) {
+                var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
+                if (progress.seedChangedPlan(current.id(), deadline, current.reminderSentFor(),
+                        reminderLeads(local, settings, roster, deadline), reminderLeads(current, settings, roster, deadline), now)) {
+                    progress.save(now);
+                }
+            }
+        }
         return local.id();
     }
 
@@ -835,14 +850,20 @@ final class InboxStore extends SQLiteOpenHelper {
 
     Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp,
                                CourseChatGroups.Observation conversation, Intake.Kind requiredKind, boolean restoring) {
+        return captureNotification(source, origin, group, body, timestamp, conversation, requiredKind, restoring, false);
+    }
+
+    Result captureNotification(Intake.Source source, String origin, String group, String body, long timestamp,
+                               CourseChatGroups.Observation conversation, Intake.Kind requiredKind, boolean restoring, boolean trustedMessageTime) {
         var zone = ZoneId.systemDefault();
         var parts = ChatNoticeParts.split(source, origin, body, timestamp, zone);
         Result result = parts.isEmpty()
                 ? capture(source, origin, body, timestamp, null, false, false, null, group, null, null,
-                        conversation, null, null, "", requiredKind, restoring, "")
+                        conversation, null, null, "", requiredKind, restoring, "", trustedMessageTime)
                 : captureChatNotice(source, origin, group, body, timestamp, conversation, zone,
                         parts.stream().filter(part -> requiredKind == null || part.kind() == requiredKind)
-                                .map(ChatNoticeParts.Part::body).collect(Collectors.toList()), HomeworkNoticeParts.allLinked(parts), requiredKind, restoring);
+                                .map(ChatNoticeParts.Part::body).collect(Collectors.toList()), HomeworkNoticeParts.allLinked(parts), requiredKind, restoring,
+                        trustedMessageTime);
         var full = preferences.rule();
         if (parts.isEmpty() && group != null && !group.isBlank()
                 && full.chatRoutes(source, group).stream().anyMatch(Intake.Rule::requireAllKeywords)) {
@@ -1106,13 +1127,17 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private Result captureChatNotice(Intake.Source source, String origin, String group, String body, long timestamp,
                                      CourseChatGroups.Observation conversation, ZoneId zone, List<String> parts,
-                                     boolean linkedHomework, Intake.Kind requiredKind, boolean restoring) {
+                                     boolean linkedHomework, Intake.Kind requiredKind, boolean restoring, boolean trustedMessageTime) {
         if (parts.isEmpty()) return Result.IGNORED;
         var afterCommit = new ArrayList<Runnable>();
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
         String trimmed = trim(body, 12_000);
-        String original = messageFingerprint("live:", source, trim(origin, 240), date + '\n', trimmed);
+        String legacyOriginal = messageFingerprint("live:", source, trim(origin, 240), date + '\n', trimmed);
+        String groupKey = AgendaSource.groupKey(source, group);
+        String conversationKey = !groupKey.isEmpty() && conversation != null
+                ? AgendaSource.conversationKey(source, conversation.identity()) : "";
         var result = writeWithSettings(database -> {
+            String original = notificationFingerprint(database, legacyOriginal, conversationKey, groupKey, date, trimmed, timestamp, trustedMessageTime);
             Result delivery = Result.IGNORED;
             var refs = new ArrayList<AgendaSelection.Ref>();
             var legacy = linkedHomework ? untouchedCombinedHomework(database, original, source, trim(origin, 240), trimmed) : null;
@@ -1126,7 +1151,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             for (String part : messages) {
                 var saved = capture(source, origin, part, timestamp, null, false, false, null, group, null, null,
-                        conversation, null, afterCommit, "", requiredKind, restoring, "");
+                        conversation, null, afterCommit, "", requiredKind, restoring, "", trustedMessageTime);
                 refs.addAll(saved.refs());
                 if (saved.added() && !delivery.added() || saved.changed() && !delivery.added() && !delivery.changed()
                         || delivery.id() <= 0) delivery = saved;
@@ -1175,6 +1200,21 @@ final class InboxStore extends SQLiteOpenHelper {
 
     private static String messageFingerprint(String scope, Intake.Source source, String sender, String period, String text) {
         return digest(scope + source.name() + '\n' + sender + '\n' + period + text);
+    }
+
+    private static String notificationFingerprint(SQLiteDatabase database, String legacy, String conversation, String group, String day,
+                                                  String text, long timestamp, boolean trustedMessageTime) {
+        if (conversation.isEmpty()) return legacy;
+        var keys = NotificationEvidenceIdentity.keys(legacy, conversation, group, day, text, timestamp, trustedMessageTime);
+        if (hasOriginal(database, keys.primary())) return keys.primary();
+        return keys.select(false, keys.trustedTime() ? priorNotification(database, keys.weak()) : null,
+                priorNotification(database, legacy));
+    }
+
+    private static NotificationEvidenceIdentity.Prior priorNotification(SQLiteDatabase database, String fingerprint) {
+        try (var row = database.rawQuery("SELECT timestamp,provenance FROM evidence WHERE fingerprint = ?", new String[]{fingerprint})) {
+            return row.moveToFirst() ? new NotificationEvidenceIdentity.Prior(row.getLong(0), row.getString(1)) : null;
+        }
     }
 
     Map<String, Long> agendaReceipts(Evidence evidence, Set<String> knownApps) {
@@ -1255,6 +1295,14 @@ final class InboxStore extends SQLiteOpenHelper {
                            boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
                            CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage,
                            Intake.Kind requiredKind, boolean restoring, String approvalEnvelope) {
+        return capture(source, origin, body, timestamp, chosen, demo, platform, feedKey, notificationGroup, feed, webAddress,
+                conversation, imported, afterCommit, appPackage, requiredKind, restoring, approvalEnvelope, false);
+    }
+
+    private Result capture(Intake.Source source, String origin, String body, long timestamp, Intake.Kind chosen, boolean demo,
+                           boolean platform, String feedKey, String notificationGroup, GeneralItems.Feed feed, String webAddress,
+                           CourseChatGroups.Observation conversation, Intake.Candidate imported, List<Runnable> afterCommit, String appPackage,
+                           Intake.Kind requiredKind, boolean restoring, String approvalEnvelope, boolean trustedMessageTime) {
         String text = trim(body, 12_000);
         String sender = trim(origin, 240);
         if (text.isEmpty()) return Result.IGNORED;
@@ -1301,23 +1349,24 @@ final class InboxStore extends SQLiteOpenHelper {
                         LocalDate.now(zone).minusMonths(4)) != IntakeProbe.Cause.INCLUDED) {
             return Result.IGNORED;
         }
-        // Separate samples from live data and give identical daily deliveries an idempotent key.
+        // Retain legacy daily keys for unidentified sources. Proven chat conversations
+        // get their own evidence identity, not an agenda-item grouping decision.
         String scope = demo ? "demo:" : "live:";
         String date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate().toString();
         String period = platform ? "" : date + '\n';
         String keyText = platform ? HomeworkDates.deduplicationText(text) : text;
         String delivery = appPackage.isEmpty() ? sender : appPackage;
-        String fingerprint = web ? digest(scope + "web:" + feedKey) : messageFingerprint(scope, source, delivery, period, keyText);
+        String legacyFingerprint = web ? digest(scope + "web:" + feedKey) : messageFingerprint(scope, source, delivery, period, keyText);
         String group = candidate.key() == null ? null : scope + candidate.key();
         boolean liveHomework = !demo && candidate.kind() == Intake.Kind.HOMEWORK;
-        String homeworkConversation = liveHomework && !web && !sourceKey.isEmpty() && conversation != null
+        String conversationKey = !demo && !web && !platform && !sourceKey.isEmpty() && conversation != null
                 ? AgendaSource.conversationKey(source, conversation.identity()) : "";
+        String homeworkConversation = liveHomework ? conversationKey : "";
         String assignment = liveHomework ? CourseLinks.assignmentKey(candidate.link()) : null;
         if (assignment != null) group = scope + "assignment:" + assignment;
         SQLiteDatabase database = getWritableDatabase();
+        String fingerprint = notificationFingerprint(database, legacyFingerprint, conversationKey, sourceKey, date, text, timestamp, trustedMessageTime);
         if (GeneralItems.supported(candidate.kind()) || topicArticle || candidate.kind() == Intake.Kind.OTHER && feed != null && candidate.key() != null) {
-            String conversationKey = candidate.kind() == Intake.Kind.EVENT && !demo && !web && !sourceKey.isEmpty() && conversation != null
-                    ? AgendaSource.conversationKey(source, conversation.identity()) : "";
             return captureGeneral(database, candidate, source, sender, text, timestamp, demo, web, fingerprint, feed, rule, zone,
                     sourceKey, conversationKey, publicOrigin, imported != null, afterCommit).withEvidence(fingerprint);
         }
@@ -1335,7 +1384,7 @@ final class InboxStore extends SQLiteOpenHelper {
                 if (existing.moveToFirst()) {
                     known = existing.getLong(0);
                     refreshedCountdown = platform && HomeworkDates.newerCountdown(existing.getString(1), existing.getLong(2), text, timestamp, zone);
-                    sourceAdded = attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, homeworkConversation,
+                    sourceAdded = attachSource(database, fingerprint, existing.getString(3), existing.getLong(2), sourceKey, conversationKey,
                             timestamp, approvalEnvelope);
                 }
             }
@@ -1419,7 +1468,7 @@ final class InboxStore extends SQLiteOpenHelper {
             }
             String article = web && assignment != null && feed != null && feed.article() != null ? HomeworkMatch.articleAddress(text) : null;
             if (known == null) insertEvidence(database, result.id(), source, sender, text, timestamp,
-                    article == null ? candidate.link() : article, fingerprint, web, null, sourceKey, homeworkConversation,
+                    article == null ? candidate.link() : article, fingerprint, web, null, sourceKey, conversationKey,
                     approvalEnvelope, platform, intakeAt);
             else if (refreshedCountdown || reobservedCourse) {
                 var clock = new ContentValues();
@@ -2122,19 +2171,53 @@ final class InboxStore extends SQLiteOpenHelper {
         return query(PENDING_REMINDERS, new String[]{Long.toString(now)}, "due ASC");
     }
 
-    Long nextReminderAt(long now, Preferences.ReminderSettings settings, CourseRoster roster) throws IOException {
-        var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
-        boolean includeStored = settings.rules().hasReminderRules() || !progress.isEmpty();
-        Long first = null;
-        if (!includeStored) {
-            String fallback = Integer.toString(settings.defaultMinutes());
-            try (Cursor cursor = getReadableDatabase().rawQuery("SELECT MIN(due - COALESCE(reminder_override, CAST(? AS INTEGER)) * 60000)"
-                    + " FROM entries WHERE " + PENDING_REMINDERS + " AND COALESCE(reminder_override, CAST(? AS INTEGER)) > 0",
-                    new String[]{fallback, Long.toString(now), fallback})) {
-                if (cursor.moveToFirst() && !cursor.isNull(0)) first = cursor.getLong(0);
+    /** Reconcile a durable, coalesced settings edit before planning any reminder.
+     * Compute plans outside a database transaction/settings lock; recheck the entry
+     * under the database transaction before persisting the local receipt floor.
+     */
+    private void reconcileReminderPlanChange(long now) throws IOException {
+        record Seed(Entry entry, long deadline, List<Integer> before, List<Integer> after) {}
+        while (true) {
+            var change = preferences.pendingReminderPlanChange();
+            if (change == null) return;
+            var before = change.before();
+            var after = change.after();
+            var roster = before.rules().rules().isEmpty() && after.rules().rules().isEmpty() ? null : CourseChatGroups.roster(context);
+            var seeds = new ArrayList<Seed>();
+            for (var entry : query(REMINDER_ELIGIBLE + " AND remind_sent_due > ?", new String[]{Long.toString(now)}, "id")) {
+                if (entry.reminderOverride() != null || entry.general().status().sourceClosed()) continue;
+                Long previous = exactDeadline(entry, before.rules(), roster);
+                Long deadline = exactDeadline(entry, after.rules(), roster);
+                if (deadline == null || !Objects.equals(previous, deadline) || !Objects.equals(entry.reminderSentFor(), deadline)) continue;
+                seeds.add(new Seed(entry, deadline, reminderLeads(entry, before, roster, deadline),
+                        reminderLeads(entry, after, roster, deadline)));
             }
+            if (!change.equals(preferences.pendingReminderPlanChange())) continue;
+            var database = getWritableDatabase();
+            database.beginTransaction();
+            try {
+                var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
+                boolean seeded = false;
+                for (var seed : seeds) {
+                    var current = find(database, "id", Long.toString(seed.entry().id()));
+                    if (!seed.entry().equals(current)) throw new IOException("Reminder entry changed while preparing settings");
+                    seeded |= progress.seedChangedPlan(current.id(), seed.deadline(), current.reminderSentFor(),
+                            seed.before(), seed.after(), change.at());
+                }
+                if (seeded) progress.save(now);
+                database.setTransactionSuccessful();
+            } finally {
+                database.endTransaction();
+            }
+            preferences.acknowledgeReminderPlanChange(change);
         }
-        for (var entry : reminderCandidates(now, settings, includeStored)) {
+    }
+
+    Long nextReminderAt(long now, Preferences.ReminderSettings settings, CourseRoster roster) throws IOException {
+        reconcileReminderPlanChange(now);
+        var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
+        Long first = null;
+        for (var entry : reminderCandidates(now, settings)) {
             var due = pendingReminder(entry, now, settings, roster, progress);
             if (due != null && (first == null || due.at() < first)) first = due.at();
         }
@@ -2142,18 +2225,18 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     List<TimedReminder> dueReminders(long now, Preferences.ReminderSettings settings, CourseRoster roster) throws IOException {
+        reconcileReminderPlanChange(now);
         var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
         var due = new ArrayList<TimedReminder>();
-        for (var entry : reminderCandidates(now, settings, true)) {
+        for (var entry : reminderCandidates(now, settings)) {
             var reminder = pendingReminder(entry, now, settings, roster, progress);
             if (reminder != null && reminder.at() <= now) due.add(reminder);
         }
         return due;
     }
 
-    private List<Entry> reminderCandidates(long now, Preferences.ReminderSettings settings, boolean includeStored) {
-        var candidates = new ArrayList<Entry>();
-        if (includeStored) candidates.addAll(pendingReminders(now));
+    private List<Entry> reminderCandidates(long now, Preferences.ReminderSettings settings) {
+        var candidates = new ArrayList<>(pendingReminders(now));
         String hasReminder = settings.defaultMinutes() == 0 && !settings.rules().hasReminderRules() ? " AND reminder_override > 0" : "";
         var markedKinds = new StringBuilder("'HOMEWORK'");
         for (var kind : List.of(Intake.Kind.EVENT, Intake.Kind.REFERENCE, Intake.Kind.OTHER)) {
@@ -2171,9 +2254,9 @@ final class InboxStore extends SQLiteOpenHelper {
         if (entry == null || entry.done() || entry.demo() || entry.attention() && entry.correctedDeadline() == null
                 || entry.general().status().sourceClosed()) return null;
         Long deadline = exactDeadline(entry, settings.rules(), roster);
-        if (deadline == null || deadline <= now || Objects.equals(deadline, entry.reminderSentFor())) return null;
+        if (deadline == null || deadline <= now) return null;
         var leads = reminderLeads(entry, settings, roster, deadline);
-        Long at = ReminderSchedule.pending(deadline, leads, progress.through(entry.id(), deadline), now);
+        Long at = ReminderSchedule.pending(deadline, leads, progress.through(entry.id(), deadline, entry.reminderSentFor()), now);
         return at == null ? null : new TimedReminder(entry, deadline, at, leads.size() > 1);
     }
 
@@ -2183,8 +2266,13 @@ final class InboxStore extends SQLiteOpenHelper {
     }
 
     private List<Integer> reminderLeads(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster, Long deadline) {
+        return reminderLeads(entry, settings, roster, deadline, entry.reminderOverride());
+    }
+
+    private List<Integer> reminderLeads(Entry entry, Preferences.ReminderSettings settings, CourseRoster roster,
+                                        Long deadline, Integer override) {
         if (deadline == null || entry.general().allDay() != null) return List.of();
-        if (entry.reminderOverride() != null) return List.of(entry.reminderOverride());
+        if (override != null) return List.of(override);
         int minutes = settings.defaultMinutes();
         if (settings.rules().hasReminderRules()) {
             var date = Instant.ofEpochMilli(deadline).atZone(ZoneId.systemDefault()).toLocalDate();
@@ -3054,17 +3142,34 @@ final class InboxStore extends SQLiteOpenHelper {
     boolean applyReminder(List<AgendaReminder.Target> targets, AgendaReminder edit) {
         if (targets.isEmpty()) return false;
         long now = System.currentTimeMillis();
-        var rules = new Preferences(context).itemRules();
+        try { reconcileReminderPlanChange(now); }
+        catch (IOException unavailable) { return false; }
+        var settings = preferences.reminderSettings();
+        var rules = settings.rules();
         var roster = rules.rules().isEmpty() ? null : CourseChatGroups.roster(context);
         SQLiteDatabase database = getWritableDatabase();
         database.beginTransaction();
         try {
             if (!ActionGuard.stillCurrent(targets, edit::applies, target -> reminderTarget(database, target.ref(), now, rules, roster))) return false;
+            // Seed only legacy deadline-only receipts when the effective lead plan changes.
+
+            var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
+            boolean seeded = false;
+            for (var target : targets) {
+                var entry = rememberedEntry(database, target.ref());
+                if (entry == null) return false;
+                seeded |= progress.seedChangedPlan(entry.id(), target.due(), entry.reminderSentFor(),
+                        reminderLeads(entry, settings, roster, target.due()),
+                        reminderLeads(entry, settings, roster, target.due(), edit.minutes()), now);
+            }
+            if (seeded) progress.save(now);
             var values = new ContentValues();
             if (edit.minutes() == null) values.putNull("reminder_override");
             else values.put("reminder_override", edit.minutes());
             for (var target : targets) database.update("entries", values, "id = ?", new String[]{Long.toString(target.ref().id())});
             database.setTransactionSuccessful();
+        } catch (IOException unavailable) {
+            return false;
         } finally {
             database.endTransaction();
         }
@@ -3096,23 +3201,8 @@ final class InboxStore extends SQLiteOpenHelper {
         return true;
     }
 
-    boolean markReminded(Entry entry) {
-        ContentValues values = new ContentValues();
-        values.put("remind_sent_due", entry.due());
-        String query = "id = ? AND due = ? AND " + PENDING_REMINDERS;
-        var params = new ArrayList<>(List.of(Long.toString(entry.id()), Long.toString(entry.due()), Long.toString(System.currentTimeMillis())));
-        if (entry.reminderOverride() == null) query += " AND reminder_override IS NULL";
-        else {
-            query += " AND reminder_override = ?";
-            params.add(entry.reminderOverride().toString());
-        }
-        return getWritableDatabase().update("entries", values, query, params.toArray(new String[0])) == 1;
-    }
-
     boolean markReminded(TimedReminder reminder, Preferences.ReminderSettings settings, CourseRoster roster) throws IOException {
-        if (!reminder.repeated() && reminder.entry().due() != null && reminder.entry().correctedDeadline() == null) {
-            return markReminded(reminder.entry());
-        }
+
         var database = getWritableDatabase();
         database.beginTransaction();
         try {
@@ -3122,17 +3212,15 @@ final class InboxStore extends SQLiteOpenHelper {
             var current = pendingReminder(find(database, "id", id), now, settings, roster, progress);
             if (current == null || current.deadline() != reminder.deadline() || current.at() != reminder.at()
                     || current.at() > now || current.repeated() != reminder.repeated()) return false;
-            if (current.repeated()) {
-                progress.record(current.entry().id(), current.deadline(), current.at());
-                progress.save(now);
-                database.setTransactionSuccessful();
-                return true;
+            if (!current.repeated()) {
+                var values = new ContentValues();
+                values.put("remind_sent_due", current.deadline());
+                if (database.update("entries", values, "id = ?", new String[]{id}) != 1) return false;
             }
-            var values = new ContentValues();
-            values.put("remind_sent_due", reminder.deadline());
-            boolean saved = database.update("entries", values, "id = ?", new String[]{id}) == 1;
+            progress.record(current.entry().id(), current.deadline(), current.at());
+            progress.save(now);
             database.setTransactionSuccessful();
-            return saved;
+            return true;
         } finally {
             database.endTransaction();
         }

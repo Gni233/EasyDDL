@@ -2,7 +2,7 @@
 //!
 //! All times are Unix milliseconds. Reads never consume an alert. A host should call
 //! [`acknowledge`] only after its tray accepts the notification, then persist the
-//! changed inbox (single alert) or [`Progress`] (multiple alerts).
+//! changed [`Progress`] (every alert) and the legacy marker on a single alert.
 #![forbid(unsafe_code)]
 
 mod cards;
@@ -19,7 +19,8 @@ pub use edits::{
 pub use progress::{Progress, PROGRESS_FILE};
 pub use schedule::{
     acknowledge, at, detail, due, has_reminder_plan, next_occurrence, next_reminder, next_wake,
-    pending, reminder_times, times, Reminder, ReminderKey, MAX_LEADS, MAX_MINUTES,
+    pending, reminder_times, seed_changed_plans, times, Reminder, ReminderKey, MAX_LEADS,
+    MAX_MINUTES,
 };
 
 use chrono::{DateTime, Local, TimeZone};

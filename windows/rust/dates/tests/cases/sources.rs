@@ -319,3 +319,67 @@ fn empty_signup_field_repair_requires_the_original_decision_and_no_web_source() 
     assert_eq!(effective(&item), Some(date("2026-11-27")));
     assert_eq!(exact(&item), None);
 }
+
+#[test]
+fn simultaneous_formal_batches_are_order_independent_and_reobserve_exact_resolution() {
+    let early = original(
+        "CHAOXING",
+        "合成作业\n截止时间 2026-12-01 18:00",
+        later(),
+        "a",
+    );
+    let late = original(
+        "CHAOXING",
+        "合成作业\n截止时间 2026-12-01 20:00",
+        later(),
+        "b",
+    );
+    let day_only = original("CHAOXING", "合成作业\n截止时间 2026-12-01", later(), "day");
+    let later_day = original("CHAOXING", &day_only.body, later() + 1000, "later-day");
+    let confirmed = original("CHAOXING", &late.body, later() + 2000, "confirmed");
+    for (a, b) in [(early.clone(), late.clone()), (late.clone(), early.clone())] {
+        for evidence in [
+            vec![a.clone(), b.clone(), day_only.clone()],
+            vec![day_only.clone(), a.clone(), b.clone()],
+            vec![a.clone(), later_day.clone(), b.clone()],
+            vec![extension(), a.clone(), b.clone(), later_day.clone()],
+        ] {
+            let mut item = homework(evidence);
+            item.due = Some(time("2026-12-01 18:00"));
+            let decision = revision_decision(&item.evidence).unwrap();
+            assert!(decision.conflict && decision.exact_time().is_none());
+            assert!(reconcile(&mut item));
+            assert!(item.attention && item.due.is_none());
+            assert!(explain(&item).conflict());
+            assert!(effective(&item).is_none());
+            assert!(reobserved_course_change(
+                &item.evidence,
+                &confirmed.body,
+                confirmed.time
+            ));
+            item.evidence.push(confirmed.clone());
+            assert!(reconcile(&mut item));
+            assert!(!item.attention);
+            assert_eq!(item.due, Some(time("2026-12-01 20:00")));
+            assert_eq!(
+                revision_decision(&item.evidence).unwrap().evidence_key,
+                "confirmed"
+            );
+        }
+    }
+    for rows in [
+        vec![early.clone(), day_only.clone()],
+        vec![day_only.clone(), early.clone()],
+    ] {
+        let item = homework(rows.clone());
+        assert_eq!(revision_decision(&rows), None); // ordinary evidence is not an amendment
+        let basis = explain(&item);
+        assert_eq!(basis.date, Some(clock("2026-12-01 18:00")));
+        assert_eq!(basis.proofs, [Proof::new(CourseList, "CHAOXING", "a")]);
+        let mut amended = rows;
+        amended.push(extension());
+        let decision = revision_decision(&amended).unwrap();
+        assert!(!decision.conflict && !decision.revised);
+        assert_eq!(decision.exact_time(), Some(time("2026-12-01 18:00")));
+    }
+}

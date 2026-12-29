@@ -44,6 +44,9 @@ final class Preferences {
     private final SharedPreferences store;
     record RuleEdit(Intake.Rule before, Intake.Rule after) {}
     record ReminderSettings(int defaultMinutes, ItemRules rules) {}
+    /** One coalesced settings transition, persisted with the settings it describes. */
+    record ReminderPlanChange(String token, long at, ReminderSettings before, ReminderSettings after) {}
+    private static final String REMINDER_PLAN_CHANGE = "reminderPlanChange";
 
     Preferences(Context context) {
         // Use the existing file so upgrades keep the user's intake settings.
@@ -118,6 +121,56 @@ final class Preferences {
         }
     }
 
+    ReminderPlanChange pendingReminderPlanChange() {
+        synchronized (WEB_SETTINGS) {
+            String saved = store.getString(REMINDER_PLAN_CHANGE, "");
+            if (saved.isEmpty()) return null;
+            try {
+                var json = new JSONObject(saved);
+                return new ReminderPlanChange(json.getString("token"), json.getLong("at"),
+                        new ReminderSettings(json.getInt("beforeMinutes"), ItemRules.stored(json.getString("beforeRules"))),
+                        new ReminderSettings(json.getInt("afterMinutes"), ItemRules.stored(json.getString("afterRules"))));
+            } catch (org.json.JSONException invalid) {
+                throw new IllegalStateException("Invalid reminder plan transition", invalid);
+            }
+        }
+    }
+
+    /** Called under the settings lock: no database work or notification delivery here. */
+    private boolean stageReminderPlanChange(SharedPreferences.Editor editor, ReminderSettings after) {
+        var before = reminderSettings();
+        if (before.equals(after)) return false;
+        var pending = pendingReminderPlanChange();
+        if (pending != null) before = pending.before();
+        if (before.equals(after)) {
+            editor.remove(REMINDER_PLAN_CHANGE);
+            return true;
+        }
+        try {
+            var json = new JSONObject();
+            json.put("token", java.util.UUID.randomUUID().toString());
+            json.put("at", System.currentTimeMillis());
+            json.put("beforeMinutes", before.defaultMinutes());
+            json.put("beforeRules", before.rules().json().toString());
+            json.put("afterMinutes", after.defaultMinutes());
+            json.put("afterRules", after.rules().json().toString());
+            editor.putString(REMINDER_PLAN_CHANGE, json.toString());
+            return true;
+        } catch (Exception unavailable) {
+            throw new IllegalStateException("Cannot stage reminder plan transition", unavailable);
+        }
+    }
+
+    void acknowledgeReminderPlanChange(ReminderPlanChange change) throws IOException {
+        synchronized (WEB_SETTINGS) {
+            var current = pendingReminderPlanChange();
+            if (current != null && current.token().equals(change.token())
+                    && !store.edit().remove(REMINDER_PLAN_CHANGE).commit()) {
+                throw new IOException("Cannot acknowledge reminder plan transition");
+            }
+        }
+    }
+
     boolean includesWeb() { return (store.getInt("sources", -1) & (1 << Intake.Source.IMPORT.ordinal())) != 0; }
 
     @FunctionalInterface
@@ -158,6 +211,7 @@ final class Preferences {
             editor.putString("instructionMemory", state.restoreMemory(instructionMemory()).encoded())
                     .putString("syncAgendaReceipt", agendaReceipt);
         }
+        stageReminderPlanChange(editor, new ReminderSettings(websites.rule().reminderHours() * 60, nextItems));
         if (!editor.commit()) {
             throw new IllegalStateException("无法保存同步的汇入设置。");
         }
@@ -172,7 +226,8 @@ final class Preferences {
 
     private void saveRule(Intake.Rule rule, boolean startCapture, List<String> feeds, List<PendingWebsites.Pending> waiting, boolean durable) {
         var edit = ruleEditor(rule, startCapture, feeds, waiting);
-        if (!durable) edit.apply();
+        boolean reminderChanged = stageReminderPlanChange(edit, new ReminderSettings(rule.reminderHours() * 60, itemRules()));
+        if (!durable && !reminderChanged) edit.apply();
         else if (!edit.commit()) throw new IllegalStateException("无法保存汇入设置，请重试。");
     }
 
@@ -344,6 +399,9 @@ final class Preferences {
             if (preview != null) editor.putBoolean("calendarAddressPending", plan.calendarAddressPendingAfter())
                     .putString("pendingWebAddress", PendingWebAddress.encode(plan.pendingWebAddressesAfter()));
             if (plan.items() != null) editor.putString("itemRules", plan.items().json().toString());
+            var nextRule = preview == null ? rule() : preview.rule();
+            stageReminderPlanChange(editor, new ReminderSettings(nextRule.reminderHours() * 60,
+                    plan.items() == null ? itemRules() : plan.items()));
             var current = instructionMemory();
             var memory = plan.remember(preview).retainObservations(current);
             if (!memory.equals(current)) editor.putString("instructionMemory", memory.encoded());

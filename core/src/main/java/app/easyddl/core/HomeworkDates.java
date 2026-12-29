@@ -61,7 +61,16 @@ public final class HomeworkDates {
         public Long exactTime() { return date == null ? null : date.exactTime(); }
     }
 
-    private record Formal(Date date, long transitioned, long observedAt, boolean conflict, Evidence original) {}
+    private record CourseReading(Date date, Evidence original) {}
+    private record CourseBatch(long at, Date date, Evidence original, boolean conflict) {}
+
+    /** Latest observation for display, and the last genuine transition for amendment precedence. */
+    private record Formal(CourseBatch transition, CourseBatch latest, boolean conflict, boolean hadConflict) {
+        Date date() { return transition.date(); }
+        long transitioned() { return transition.at(); }
+        long observedAt() { return latest.at(); }
+        Evidence original() { return transition.original(); }
+    }
     private record Notice(Date date, boolean unresolved) {}
 
     public record Date(LocalDate day, Long time, boolean approximate) {
@@ -98,6 +107,10 @@ public final class HomeworkDates {
     }
 
     public static RevisionDecision revisionDecision(Collection<Evidence> evidence, ZoneId zone) {
+        return revisionDecision(evidence, zone, formal(evidence, zone));
+    }
+
+    private static RevisionDecision revisionDecision(Collection<Evidence> evidence, ZoneId zone, Formal course) {
         var originals = new HashMap<String, Evidence>();
         boolean established = false;
         for (var source : evidence) {
@@ -111,7 +124,7 @@ public final class HomeworkDates {
                 originals.merge(text, source, (left, right) -> left.observedAt() <= right.observedAt() ? left : right);
             } else if (!HomeworkPatterns.question(text)) established = true;
         }
-        if (!established || originals.isEmpty()) return null;
+        if (!established || originals.isEmpty()) return formalConflictDecision(course);
         long latest = Long.MIN_VALUE;
         Date target = null;
         Evidence publisher = null;
@@ -131,8 +144,7 @@ public final class HomeworkDates {
                 publisher = source;
             }
         }
-        if (target == null) return null;
-        var course = formal(evidence, zone);
+        if (target == null) return formalConflictDecision(course);
         if (course != null && !course.conflict() && (conflict || course.transitioned() >= latest)) {
             return new RevisionDecision(course.date(), false, false, course.transitioned(), ItemRules.Source.CHAOXING, course.original().key());
         }
@@ -145,25 +157,69 @@ public final class HomeworkDates {
         var date = listDate(body, at, zone);
         if (date == null) return false;
         var last = formal(previous, zone);
-        return last != null && at > last.observedAt() && newFormalValue(last.date(), date);
+        return last != null && at > last.observedAt() && (last.conflict()
+                ? resolvesFormalConflict(last, date) : newFormalValue(last.date(), date));
+    }
+
+    /** A formal conflict must also reach intake when no chat amendment is present.
+     * A later unambiguous course value clears the attention set by that conflict. */
+    private static RevisionDecision formalConflictDecision(Formal course) {
+        if (course == null) return null;
+        if (course.conflict()) return new RevisionDecision(null, false, true, 0, ItemRules.Source.CHAOXING, null);
+        if (!course.hadConflict()) return null;
+        return new RevisionDecision(course.date(), false, false, course.transitioned(), ItemRules.Source.CHAOXING, course.original().key());
+    }
+
+    private static boolean resolvesFormalConflict(Formal previous, Date next) {
+        // Repeating only the shared calendar day cannot settle competing exact clocks.
+        // A new day or an explicitly stated clock is fresh disambiguating evidence.
+        return next.time() != null || previous.date() == null || !previous.date().day().equals(next.day());
     }
 
     private static Formal formal(Collection<Evidence> evidence, ZoneId zone) {
-        var rows = evidence.stream().filter(source -> source.source() == ItemRules.Source.CHAOXING)
-                .sorted(Comparator.comparingLong(Evidence::observedAt)).iterator();
-        Formal current = null;
-        while (rows.hasNext()) {
-            var source = rows.next();
+        var batches = new java.util.TreeMap<Long, List<CourseReading>>();
+        for (var source : evidence) {
+            if (source.source() != ItemRules.Source.CHAOXING) continue;
             var date = listDate(source.body(), source.observedAt(), zone);
-            if (date == null) continue;
-            long at = source.observedAt();
-            if (current != null && !newFormalValue(current.date(), date)) {
-                current = new Formal(current.date(), current.transitioned(), at, current.conflict() && at == current.observedAt(), current.original());
+            if (date != null) batches.computeIfAbsent(source.observedAt(), ignored -> new ArrayList<>())
+                    .add(new CourseReading(date, source));
+        }
+        Formal current = null;
+        for (var entry : batches.entrySet()) {
+            var next = courseBatch(entry.getKey(), entry.getValue());
+            if (current == null || next.conflict()) {
+                current = new Formal(next, next, next.conflict(), next.conflict());
+            } else if (current.conflict()) {
+                current = resolvesFormalConflict(current, next.date())
+                        ? new Formal(next, next, false, true)
+                        : new Formal(current.transition(), next, true, true);
+            } else if (newFormalValue(current.date(), next.date())) {
+                current = new Formal(next, next, false, current.hadConflict());
             } else {
-                current = new Formal(date, at, at, current != null && at == current.observedAt(), source);
+                // A replay of an older value (or a less precise date on the same day) is
+                // a new observation, not a new deadline change that supersedes a chat amendment.
+                current = new Formal(current.transition(), next, false, current.hadConflict());
             }
         }
         return current;
+    }
+
+    private static CourseBatch courseBatch(long at, List<CourseReading> readings) {
+        // Stable evidence attribution even when stores return the same batch in another order.
+        readings.sort(Comparator.comparing(CourseReading::original,
+                Comparator.comparing(Evidence::key, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(Evidence::body).thenComparing(Evidence::group, Comparator.nullsLast(Comparator.naturalOrder()))));
+        var selected = readings.get(0);
+        LocalDate sharedDay = selected.date().day();
+        boolean conflict = false;
+        for (var row : readings) {
+            if (!Objects.equals(sharedDay, row.date().day())) sharedDay = null;
+            if (!compatible(selected.date(), row.date())) conflict = true;
+            else if (selected.date().time() == null && row.date().time() != null) selected = row;
+        }
+        // Keep only the common calendar day internally; never return a disputed exact clock.
+        Date date = conflict ? sharedDay == null ? null : new Date(sharedDay, null, false) : selected.date();
+        return new CourseBatch(at, date, selected.original(), conflict);
     }
 
     private static boolean newFormalValue(Date previous, Date next) {
@@ -212,15 +268,16 @@ public final class HomeworkDates {
 
     public static DeadlineBasis explain(Collection<Evidence> evidence, String overview, Long detailDeadline, long updated, ZoneId zone,
                                         Collection<ItemRules.DeadlineMarker> markers, Set<HomeworkTiming.Rule> learned) {
-        var revision = revisionDecision(evidence, zone);
+        var course = formal(evidence, zone);
+        var revision = revisionDecision(evidence, zone, course);
         if (revision != null) return revision.conflict() ? DeadlineBasis.conflict()
                 : new DeadlineBasis(revision.date(), List.of(new DeadlineBasis.Proof(
                         revision.revised() ? DeadlineBasis.Kind.REVISION : DeadlineBasis.Kind.COURSE_LIST, revision.source(), revision.evidenceKey())));
         Date fromDetail = detailDeadline == null ? labeled(overview, updated, zone)
                 : compatibleCourseDetail(evidence, detailDeadline, zone);
-        DeadlineBasis platform = null;
+        DeadlineBasis platform = course == null || course.conflict() ? null
+                : DeadlineBasis.observed(course.latest().date(), DeadlineBasis.Kind.COURSE_LIST, course.latest().original());
         DeadlineBasis relative = null;
-        long lastPlatform = Long.MIN_VALUE;
         long lastRelative = Long.MIN_VALUE;
         DeadlineBasis notice = null;
         boolean conflict = false;
@@ -231,11 +288,6 @@ public final class HomeworkDates {
                 String text = Intake.normalize(source.body());
                 int start = text.indexOf('\n');
                 if (start < 0) continue;
-                var date = read(LIST, text.substring(start), source.observedAt(), zone);
-                if (date != null && source.observedAt() >= lastPlatform) {
-                    platform = DeadlineBasis.observed(date, DeadlineBasis.Kind.COURSE_LIST, source);
-                    lastPlatform = source.observedAt();
-                }
                 Date clock = countdown(text, source.observedAt(), zone);
                 if (clock != null && source.observedAt() >= lastRelative) {
                     relative = DeadlineBasis.observed(clock, DeadlineBasis.Kind.COUNTDOWN, source);

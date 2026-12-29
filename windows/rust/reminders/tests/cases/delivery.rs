@@ -45,7 +45,7 @@ fn a_previous_multi_stage_receipt_suppresses_earlier_single_leads_only() {
     assert!(!sent.repeated);
     assert!(acknowledge(&mut book, &mut journal, &sent, deadline - HOUR));
     assert_eq!(book.items[0].reminded, Some(deadline));
-    assert_eq!(journal.through(1, deadline), first);
+    assert_eq!(journal.through(1, deadline), deadline - HOUR);
 }
 
 #[test]
@@ -171,8 +171,9 @@ fn single_delivery_requires_success_and_survives_reload_and_rule_change() {
     assert!(acknowledge(&mut book, &mut journal, &alert, at + 5000));
     assert!(!acknowledge(&mut book, &mut journal, &alert, at + 5001));
     assert_eq!(book.items[0].reminded, Some(deadline));
-    assert!(journal.is_empty());
+    assert_eq!(journal.through(1, deadline), at);
     book = serde_json::from_str(&serde_json::to_string(&book).unwrap()).unwrap();
+    journal = Progress::parse(&journal.encode(at), at - HOUR);
     repeated(&mut book);
     assert_eq!(next_reminder(&book, &journal, at), None);
     book.items[0].due = Some(deadline + DAY);
@@ -369,4 +370,92 @@ fn scoped_defaults_explicit_overrides_and_detail_copy() {
         Some(local(15, 19, 30))
     );
     assert!(!pending(&book, &journal, later)[0].repeated);
+}
+
+#[test]
+fn single_receipt_allows_newer_threshold_after_plan_edit_and_restart() {
+    let deadline = local(15, 20, 0);
+    let first = deadline - DAY;
+    let last = deadline - 2 * HOUR;
+    let mut book = homework();
+    book.set("rule.hours", 24);
+    let mut journal = Progress::default();
+    let alert = due(&book, &journal, first).remove(0);
+    assert!(acknowledge(&mut book, &mut journal, &alert, first));
+    journal = Progress::parse(&journal.encode(first), first);
+    let before = book.clone();
+    repeated(&mut book);
+    assert!(!seed_changed_plans(
+        &before,
+        &book,
+        &mut journal,
+        first + MINUTE
+    ));
+    assert_eq!(next_reminder(&book, &journal, first + MINUTE), Some(last));
+    assert!(due(&book, &journal, first + MINUTE).is_empty());
+    let alert = due(&book, &journal, last).remove(0);
+    assert!(acknowledge(&mut book, &mut journal, &alert, last));
+    assert_eq!(next_reminder(&book, &journal, last), None);
+}
+
+#[test]
+fn legacy_receipt_seeds_only_real_plan_change_without_replaying_old_plan() {
+    let deadline = local(15, 20, 0);
+    let first = deadline - DAY;
+    let last = deadline - 2 * HOUR;
+    let mut old = homework();
+    old.set("rule.hours", 24);
+    old.items[0].reminded = Some(deadline);
+    let mut journal = Progress::default();
+    assert_eq!(next_reminder(&old, &journal, first), None);
+    assert!(!seed_changed_plans(&old, &old, &mut journal, first));
+    let mut changed = old.clone();
+    repeated(&mut changed);
+    assert!(seed_changed_plans(
+        &old,
+        &changed,
+        &mut journal,
+        first - MINUTE
+    ));
+    // The journal is written first. If saving the changed inbox fails, the old
+    // plan remains suppressed even when the clock has moved backward.
+    assert_eq!(next_reminder(&old, &journal, first - MINUTE), None);
+    journal = Progress::parse(&journal.encode(first - MINUTE), first - MINUTE);
+    assert_eq!(
+        next_reminder(&changed, &journal, first - MINUTE),
+        Some(last)
+    );
+    assert!(!seed_changed_plans(
+        &old,
+        &changed,
+        &mut journal,
+        first + MINUTE
+    ));
+}
+
+#[test]
+fn old_mixed_single_marker_and_earlier_multi_receipt_never_replays_after_upgrade() {
+    let deadline = local(15, 20, 0);
+    let first = deadline - DAY;
+    let last = deadline - HOUR;
+    let mut book = homework();
+    book.items[0].reminder_override = Some(60);
+    book.items[0].reminded = Some(deadline);
+    let mut old = Progress::default();
+    assert!(old.record(1, deadline, first));
+    let raw = old.encode(last);
+    assert!(!raw.contains("v2"));
+    let mut upgraded = Progress::parse(&raw, last);
+    assert!(due(&book, &upgraded, last).is_empty());
+    assert_eq!(next_reminder(&book, &upgraded, last), None);
+    let mut changed = book.clone();
+    changed.items[0].reminder_override = Some(15);
+    assert!(seed_changed_plans(&book, &changed, &mut upgraded, last));
+    assert!(upgraded.encode(last).contains("\tv2\r\n"));
+    upgraded = Progress::parse(&upgraded.encode(last), last);
+    assert_eq!(
+        next_reminder(&changed, &upgraded, last),
+        Some(deadline - 15 * MINUTE)
+    );
+    assert!(due(&book, &upgraded, last).is_empty());
 }
