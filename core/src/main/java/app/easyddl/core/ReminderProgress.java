@@ -67,7 +67,11 @@ public final class ReminderProgress {
                                    List<Integer> before, List<Integer> after, long changeTime) {
         if (changeTime <= 0 || changeTime >= deadline || !Objects.equals(legacySentFor, deadline)
                 || through(id, deadline, legacySentFor) != deadline || effectiveLeads(before).equals(effectiveLeads(after))) return false;
-        recordSingle(id, deadline, changeTime);
+        // A legacy marker means the old plan was already satisfied. A wall-clock rollback must
+        // not rearm its later thresholds when a new lead is added to the same deadline.
+        long oldPlanThrough = ReminderSchedule.times(deadline, before).stream()
+                .filter(at -> at > 0 && at < deadline).mapToLong(Long::longValue).max().orElse(0L);
+        recordSingle(id, deadline, Math.max(changeTime, oldPlanThrough));
         return true;
     }
 

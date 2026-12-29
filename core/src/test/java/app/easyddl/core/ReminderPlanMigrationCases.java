@@ -71,7 +71,20 @@ public final class ReminderPlanMigrationCases {
             progress.save(later);
             progress = ReminderProgress.read(directory, later);
             require(progress.through(5, deadline, deadline) == last, "new single receipt has trustworthy v2 provenance");
-            System.out.println("PASS reminder plan legacy edit, mixed receipts, v2 reboot, new lead, deadline and disabled rules");
+            long rolledBack = deadline - 2 * 3600000L;
+            Files.writeString(journal, "6\t" + deadline + "\t" + early + "\n");
+            progress = ReminderProgress.read(directory, rolledBack);
+            require(progress.seedChangedPlan(6, deadline, deadline, List.of(60), List.of(60, 15), rolledBack),
+                    "real plan edit after clock rollback can migrate");
+            require(progress.through(6, deadline, deadline) == last,
+                    "old plan's delivered threshold is protected despite rollback");
+            require(Objects.equals(ReminderSchedule.pending(deadline, List.of(60,15), progress.through(6, deadline, deadline), rolledBack), later),
+                    "old one-hour alert is not replayed after clock rollback; new fifteen-minute lead remains");
+            progress.save(rolledBack);
+            progress = ReminderProgress.read(directory, rolledBack);
+            require(Objects.equals(ReminderSchedule.pending(deadline, List.of(60,15), progress.through(6, deadline, deadline), last), later),
+                    "rollback migration survives reopen");
+            System.out.println("PASS reminder plan legacy edit, mixed receipts, v2 reboot, clock rollback, new lead, deadline and disabled rules");
         } finally {
             Files.deleteIfExists(journal);
             Files.delete(directory);
