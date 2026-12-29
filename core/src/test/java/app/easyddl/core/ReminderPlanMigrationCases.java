@@ -84,6 +84,26 @@ public final class ReminderPlanMigrationCases {
             progress = ReminderProgress.read(directory, rolledBack);
             require(Objects.equals(ReminderSchedule.pending(deadline, List.of(60,15), progress.through(6, deadline, deadline), last), later),
                     "rollback migration survives reopen");
+            // Source-verified RETRY clears both the SQL marker and this item's journal receipt.
+            long reopenedId = 7;
+            progress.recordSingle(reopenedId, deadline, last);
+            progress.recordSingle(8, deadline, last);
+            progress.record(9, deadline, last);
+            progress.save(last);
+            progress = ReminderProgress.read(directory, last);
+            require(progress.forget(reopenedId), "verified reopening removes the received deadline");
+            require(!progress.forget(reopenedId), "no receipt to remove is idempotent");
+            progress.save(last);
+            progress = ReminderProgress.read(directory, last);
+            require(Objects.equals(ReminderSchedule.pending(deadline, List.of(60), progress.through(reopenedId, deadline, null), last), last),
+                    "reopened item can receive the same exact deadline again after restart");
+            require(progress.through(8, deadline, deadline) == last && progress.through(9, deadline) == last,
+                    "reopening preserves other single and repeated receipts");
+            progress.recordSingle(reopenedId, deadline, last);
+            progress.save(last);
+            progress = ReminderProgress.read(directory, last);
+            require(ReminderSchedule.pending(deadline, List.of(60), progress.through(reopenedId, deadline, deadline), last) == null,
+                    "new lifecycle delivery is still deduplicated");
             System.out.println("PASS reminder plan legacy edit, mixed receipts, v2 reboot, clock rollback, new lead, deadline and disabled rules");
         } finally {
             Files.deleteIfExists(journal);

@@ -114,6 +114,10 @@ impl Progress {
         true
     }
 
+    pub(crate) fn forget(&mut self, id: i64) {
+        self.sent.remove(&id);
+    }
+
     pub fn prune(&mut self, now: i64) {
         self.sent.retain(|_, receipt| receipt.deadline > now);
     }

@@ -459,3 +459,35 @@ fn old_mixed_single_marker_and_earlier_multi_receipt_never_replays_after_upgrade
     );
     assert!(due(&book, &upgraded, last).is_empty());
 }
+
+#[test]
+fn verified_course_rework_at_same_deadline_restarts_a_new_delivery_cycle() {
+    let deadline = local(15, 20, 0);
+    let at = deadline - 2 * HOUR;
+    let mut book = homework();
+    let mut progress = Progress::default();
+    let alert = due(&book, &progress, at).remove(0);
+    assert!(acknowledge(&mut book, &mut progress, &alert, at));
+    assert!(progress.record(2, deadline, at));
+    assert!(easyddl_actions::with_done(
+        &mut book.items[0],
+        true,
+        true,
+        at
+    ));
+    let submitted = book.clone();
+    assert!(due(&book, &progress, at).is_empty());
+    assert!(easyddl_actions::with_done(
+        &mut book.items[0],
+        false,
+        false,
+        at
+    ));
+    assert_eq!(book.items[0].reminded, None);
+    assert!(reset_reopened_receipts(&submitted, &book, &mut progress));
+    assert_eq!(progress.through(2, deadline), at);
+    progress = Progress::parse(&progress.encode(at), at);
+    assert!(due(&submitted, &progress, at).is_empty()); // failed inbox write remains closed
+    assert_eq!(due(&book, &progress, at)[0].id, 1);
+    assert!(!reset_reopened_receipts(&book, &book, &mut progress));
+}

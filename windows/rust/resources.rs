@@ -78,6 +78,11 @@ fn main() {
         track(&source);
         fs::copy(source, output.join(name)).unwrap();
     }
+    // Embed readable third-party notices without adding a new portable ZIP
+    // entry: the 0.6.1 updater deliberately accepts exactly seven files.
+    let notices = win.join("../THIRD-PARTY-NOTICES.txt");
+    track(&notices);
+    fs::copy(notices, output.join("THIRD-PARTY-NOTICES.txt")).unwrap();
     track(&win.join("resources.rs"));
     let version = env!("CARGO_PKG_VERSION");
     let parts = version
@@ -101,6 +106,7 @@ LANGUAGE 0,0
 1 ICON "EasyDDL.ico"
 1 24 "app.manifest"
 1421 RCDATA "scripts.sha256"
+1422 RCDATA "THIRD-PARTY-NOTICES.txt"
 1 VERSIONINFO
  FILEVERSION {numeric},0
  PRODUCTVERSION {numeric},0

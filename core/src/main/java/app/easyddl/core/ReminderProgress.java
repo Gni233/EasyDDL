@@ -79,6 +79,9 @@ public final class ReminderProgress {
         return leads.stream().filter(value -> value != null && value > 0).distinct().sorted().collect(java.util.stream.Collectors.toList());
     }
 
+    /** A verified source reopening starts a new reminder lifecycle for this item only. */
+    public boolean forget(long id) { return sent.remove(id) != null; }
+
     public void record(long id, long deadline, long at) {
         record(id, deadline, at, false);
     }

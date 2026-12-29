@@ -73,7 +73,10 @@ fn scenario(script: &Value, checks: &mut Checks) -> Result<(), String> {
             "receipt" => {
                 let receipt =
                     CourseReceipt::new(text(&step[2]), now() + number(&step[3]) * MINUTE, None);
+                let before = inbox.clone();
                 actions::apply_course_receipt(&mut inbox, id(), &receipt, at)?;
+                // The native actor performs this receipt reset at the same commit boundary.
+                reminders::reset_reopened_receipts(&before, &inbox, &mut progress);
             }
             "review" => {
                 actions::review_updates(&mut inbox, id());

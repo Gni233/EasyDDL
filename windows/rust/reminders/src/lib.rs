@@ -19,8 +19,8 @@ pub use edits::{
 pub use progress::{Progress, PROGRESS_FILE};
 pub use schedule::{
     acknowledge, at, detail, due, has_reminder_plan, next_occurrence, next_reminder, next_wake,
-    pending, reminder_times, seed_changed_plans, times, Reminder, ReminderKey, MAX_LEADS,
-    MAX_MINUTES,
+    pending, reminder_times, reset_reopened_receipts, seed_changed_plans, times, Reminder,
+    ReminderKey, MAX_LEADS, MAX_MINUTES,
 };
 
 use chrono::{DateTime, Local, TimeZone};

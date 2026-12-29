@@ -1,0 +1,4 @@
+
+# Keep the embedded and separately distributed license notices byte-identical.
+windows/THIRD-PARTY-NOTICES.txt text eol=lf
+app/src/main/assets/THIRD-PARTY-NOTICES.txt text eol=lf

@@ -233,6 +233,31 @@ pub fn next_wake(inbox: &Inbox, progress: &Progress, rows: &[CardRow], now: i64)
         .min()
 }
 
+/// A verified submitted item may be reopened for rework without a new deadline.
+/// The prior completion cycle has ended; forget its local delivery progress.
+/// Return true for a real reopening even if the journal held no row, so the host
+/// can require a readable journal before committing the reopened inbox.
+/// Persist first: if saving the reopened inbox fails, the old item is still closed.
+pub fn reset_reopened_receipts(before: &Inbox, after: &Inbox, progress: &mut Progress) -> bool {
+    if before == after {
+        return false;
+    }
+    let submitted: std::collections::HashSet<_> = before
+        .items
+        .iter()
+        .filter(|item| item.submitted)
+        .map(|item| item.id)
+        .collect();
+    let mut reopened = false;
+    for item in &after.items {
+        if !item.done && !item.submitted && submitted.contains(&item.id) {
+            progress.forget(item.id);
+            reopened = true;
+        }
+    }
+    reopened
+}
+
 /// Conservatively migrate legacy receipts only when the effective plan changes.
 /// Keep all original planned instants suppressed even if the clock ran backward
 /// or the inbox write fails after the local journal was persisted.

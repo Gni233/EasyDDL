@@ -3649,8 +3649,15 @@ final class InboxStore extends SQLiteOpenHelper {
         }
     }
 
-    private static void updateCourseState(SQLiteDatabase database, Entry entry, boolean submitted, long checkedAt,
-                                          long now, List<Long> dismissed) {
+    private void updateCourseState(SQLiteDatabase database, Entry entry, boolean submitted, long checkedAt,
+                                   long now, List<Long> dismissed) throws IOException {
+        // Called inside the same database write transaction as markReminded. Persist the local
+        // reset before making a verified source reopening visible; on I/O failure leave the item closed.
+        // Do not clear delivery history for manual status changes or ordinary course refreshes.
+        if (entry.submitted() && !submitted) {
+            var progress = ReminderProgress.read(context.getFilesDir().toPath(), now);
+            if (progress.forget(entry.id())) progress.save(now);
+        }
         var values = new ContentValues();
         values.put("done", submitted ? 1 : 0);
         values.put("submitted", submitted ? 1 : 0);

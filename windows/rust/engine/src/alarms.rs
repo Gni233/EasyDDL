@@ -100,7 +100,8 @@ impl Alarms {
         now: i64,
     ) -> Result<(), String> {
         let mut staged = self.progress.clone();
-        if timers::seed_changed_plans(before, after, &mut staged, now) {
+        let reopened = timers::reset_reopened_receipts(before, after, &mut staged);
+        if timers::seed_changed_plans(before, after, &mut staged, now) || reopened {
             if self.progress_error {
                 return Err("暂时无法读取提醒记录，请在恢复后重试提醒设置。".into());
             }
